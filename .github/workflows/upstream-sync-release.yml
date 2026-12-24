@@ -1,0 +1,162 @@
+name: Upstream Sync & Thin Fork Release
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Specific upstream tag (e.g. v8.1.38). Leave empty for latest stable release.'
+        required: false
+        default: ''
+      force:
+        description: 'Rebuild and republish even if fork release tag already exists'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  UPSTREAM_REPO: router-for-me/CLIProxyAPI
+  FORK_BRANCH: feat/soonest-reset-first
+  FORK_SUFFIX: rolex.1
+
+jobs:
+  sync-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FORK_BRANCH }}
+          fetch-depth: 0
+
+      - name: Resolve target upstream tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
+          git fetch upstream --tags --prune
+
+          TAG="${{ github.event.inputs.upstream_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')
+          fi
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "Could not resolve upstream tag" >&2
+            exit 1
+          fi
+
+          FORK_TAG="${TAG}-${FORK_SUFFIX}"
+          echo "upstream_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "fork_tag=${FORK_TAG}" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ github.event.inputs.force }}" != "true" ] && git rev-parse -q --verify "refs/tags/${FORK_TAG}" >/dev/null; then
+            echo "already_released=true" >> "$GITHUB_OUTPUT"
+            echo "Fork release ${FORK_TAG} already exists; skipping."
+          else
+            echo "already_released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rebase thin fork onto upstream tag
+        id: rebase
+        if: steps.resolve.outputs.already_released == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.resolve.outputs.upstream_tag }}
+          FORK_TAG: ${{ steps.resolve.outputs.fork_tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Find the latest upstream tag currently in our history as rebase base.
+          OLD_BASE=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-rolex.*' HEAD || true)
+          echo "Current upstream base: ${OLD_BASE:-<unknown>}, target: ${UPSTREAM_TAG}"
+
+          set +e
+          if [ -n "$OLD_BASE" ]; then
+            git rebase --onto "${UPSTREAM_TAG}" "${OLD_BASE}" HEAD
+          else
+            git rebase "${UPSTREAM_TAG}"
+          fi
+          STATUS=$?
+          set -e
+
+          if [ "$STATUS" -ne 0 ]; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            git rebase --abort || true
+            TITLE="Upstream sync conflict: ${UPSTREAM_TAG}"
+            BODY=$(printf "Automated rebase of \`%s\` onto upstream \`%s\` hit conflicts.\n\nConflicting files:\n\`\`\`\n%s\n\`\`\`\n\nWorkflow run: %s/%s/actions/runs/%s\n" \
+              "$FORK_BRANCH" "$UPSTREAM_TAG" "${CONFLICTS:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+            EXISTING=$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --body "$BODY"
+            else
+              gh issue create --title "$TITLE" --body "$BODY"
+            fi
+            echo "Rebase conflict detected; notified via GitHub Issue." >&2
+            exit 1
+          fi
+
+      - name: Setup Go
+        if: steps.resolve.outputs.already_released == 'false'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run routing & config tests
+        if: steps.resolve.outputs.already_released == 'false'
+        run: |
+          go test -count=1 ./sdk/cliproxy/auth/... ./sdk/cliproxy/... ./internal/config/... ./internal/api/handlers/management/... ./internal/cmd/...
+
+      - name: Build static binaries (linux_amd64 + darwin_arm64)
+        if: steps.resolve.outputs.already_released == 'false'
+        env:
+          FORK_TAG: ${{ steps.resolve.outputs.fork_tag }}
+        run: |
+          VER="${FORK_TAG#v}"
+          COMMIT=$(git rev-parse --short HEAD)
+          BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          LDFLAGS="-s -w -X main.Version=${FORK_TAG} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}"
+
+          mkdir -p dist
+          for target in "linux amd64" "darwin arm64"; do
+            set -- $target
+            GOOS=$1 GOARCH=$2
+            OUT_DIR="dist/pkg_${GOOS}_${GOARCH}"
+            mkdir -p "$OUT_DIR"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath -ldflags "$LDFLAGS" -o "${OUT_DIR}/cli-proxy-api" ./cmd/server
+            cp LICENSE README.md "$OUT_DIR/" 2>/dev/null || true
+            tar -C "$OUT_DIR" -czf "dist/CLIProxyAPI_${VER}_${GOOS}_${GOARCH}.tar.gz" .
+            rm -rf "$OUT_DIR"
+          done
+          (cd dist && sha256sum CLIProxyAPI_*.tar.gz > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Push branch, tag, and publish GitHub Release
+        if: steps.resolve.outputs.already_released == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.resolve.outputs.upstream_tag }}
+          FORK_TAG: ${{ steps.resolve.outputs.fork_tag }}
+        run: |
+          git push origin "HEAD:${FORK_BRANCH}" --force-with-lease
+          git tag -f "${FORK_TAG}" HEAD
+          git push origin "refs/tags/${FORK_TAG}" --force
+
+          NOTES=$(printf "Thin fork build based on upstream [%s](https://github.com/%s/releases/tag/%s).\n\nAdded:\n- Native \`routing.strategy: soonest-reset-first\` wrapped by \`SessionAffinitySelector\`\n- Static \`CGO_ENABLED=0\` binaries for glibc-agnostic Linux (\`linux_amd64\`) and Apple Silicon (\`darwin_arm64\`)\n" \
+            "$UPSTREAM_TAG" "$UPSTREAM_REPO" "$UPSTREAM_TAG")
+
+          if gh release view "${FORK_TAG}" >/dev/null 2>&1; then
+            gh release upload "${FORK_TAG}" dist/CLIProxyAPI_*.tar.gz dist/checksums.txt --clobber
+            gh release edit "${FORK_TAG}" --notes "$NOTES"
+          else
+            gh release create "${FORK_TAG}" dist/CLIProxyAPI_*.tar.gz dist/checksums.txt \
+              --title "${FORK_TAG} (upstream ${UPSTREAM_TAG})" \
+              --notes "$NOTES"
+          fi
