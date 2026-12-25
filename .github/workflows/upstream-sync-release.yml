@@ -91,11 +91,11 @@ jobs:
             TITLE="Upstream sync conflict: ${UPSTREAM_TAG}"
             BODY=$(printf "Automated rebase of \`%s\` onto upstream \`%s\` hit conflicts.\n\nConflicting files:\n\`\`\`\n%s\n\`\`\`\n\nWorkflow run: %s/%s/actions/runs/%s\n" \
               "$FORK_BRANCH" "$UPSTREAM_TAG" "${CONFLICTS:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
-            EXISTING=$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
+            EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
             if [ -n "$EXISTING" ]; then
-              gh issue comment "$EXISTING" --body "$BODY"
+              gh issue comment --repo "${GITHUB_REPOSITORY}" "$EXISTING" --body "$BODY"
             else
-              gh issue create --title "$TITLE" --body "$BODY"
+              gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY"
             fi
             echo "Rebase conflict detected; notified via GitHub Issue." >&2
             exit 1
@@ -152,11 +152,12 @@ jobs:
           NOTES=$(printf "Thin fork build based on upstream [%s](https://github.com/%s/releases/tag/%s).\n\nAdded:\n- Native \`routing.strategy: soonest-reset-first\` wrapped by \`SessionAffinitySelector\`\n- Static \`CGO_ENABLED=0\` binaries for glibc-agnostic Linux (\`linux_amd64\`) and Apple Silicon (\`darwin_arm64\`)\n" \
             "$UPSTREAM_TAG" "$UPSTREAM_REPO" "$UPSTREAM_TAG")
 
-          if gh release view "${FORK_TAG}" >/dev/null 2>&1; then
-            gh release upload "${FORK_TAG}" dist/CLIProxyAPI_*.tar.gz dist/checksums.txt --clobber
-            gh release edit "${FORK_TAG}" --latest --notes "$NOTES"
+          if gh release view "${FORK_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${FORK_TAG}" dist/CLIProxyAPI_*.tar.gz dist/checksums.txt --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "${FORK_TAG}" --repo "${GITHUB_REPOSITORY}" --latest --notes "$NOTES"
           else
             gh release create "${FORK_TAG}" dist/CLIProxyAPI_*.tar.gz dist/checksums.txt \
+              --repo "${GITHUB_REPOSITORY}" \
               --latest \
               --title "${FORK_TAG} (upstream ${UPSTREAM_TAG})" \
               --notes "$NOTES"
