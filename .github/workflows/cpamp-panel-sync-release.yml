@@ -1,0 +1,143 @@
+name: CPAMP Panel Upstream Sync & Release
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Specific seakee/CPA-Manager-Plus tag (e.g. v1.14.12). Leave empty for latest stable release.'
+        required: false
+        default: ''
+      force:
+        description: 'Rebuild and republish even if panel release tag already exists'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  UPSTREAM_REPO: seakee/CPA-Manager-Plus
+  PANEL_BRANCH: cpamp-web
+  FORK_SUFFIX: rolex.1
+
+jobs:
+  sync-and-release-panel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout cpamp-web branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PANEL_BRANCH }}
+          fetch-depth: 0
+
+      - name: Resolve target upstream CPAMP tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git remote add cpamp-upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
+          git fetch cpamp-upstream --tags --prune
+
+          TAG="${{ github.event.inputs.upstream_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')
+          fi
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "Could not resolve upstream CPAMP tag" >&2
+            exit 1
+          fi
+
+          PANEL_TAG="panel-${TAG}-${FORK_SUFFIX}"
+          echo "upstream_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "panel_tag=${PANEL_TAG}" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ github.event.inputs.force }}" != "true" ] && git rev-parse -q --verify "refs/tags/${PANEL_TAG}" >/dev/null; then
+            echo "already_released=true" >> "$GITHUB_OUTPUT"
+            echo "Panel release ${PANEL_TAG} already exists; skipping."
+          else
+            echo "already_released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rebase cpamp-web onto upstream CPAMP tag
+        if: steps.resolve.outputs.already_released == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.resolve.outputs.upstream_tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          OLD_BASE=$(git describe --tags --abbrev=0 --match 'v*' --exclude 'panel-*' --exclude '*-rolex.*' HEAD || true)
+          echo "Current CPAMP upstream base: ${OLD_BASE:-<unknown>}, target: ${UPSTREAM_TAG}"
+
+          set +e
+          if [ -n "$OLD_BASE" ]; then
+            git rebase --onto "${UPSTREAM_TAG}" "${OLD_BASE}" HEAD
+          else
+            git rebase "${UPSTREAM_TAG}"
+          fi
+          STATUS=$?
+          set -e
+
+          if [ "$STATUS" -ne 0 ]; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            git rebase --abort || true
+            TITLE="CPAMP panel upstream sync conflict: ${UPSTREAM_TAG}"
+            BODY=$(printf "Automated rebase of \`%s\` onto \`%s@%s\` hit conflicts.\n\nConflicting files:\n\`\`\`\n%s\n\`\`\`\n\nWorkflow run: %s/%s/actions/runs/%s\n" \
+              "$PANEL_BRANCH" "$UPSTREAM_REPO" "$UPSTREAM_TAG" "${CONFLICTS:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+            EXISTING=$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --body "$BODY"
+            else
+              gh issue create --title "$TITLE" --body "$BODY"
+            fi
+            echo "Rebase conflict detected; notified via GitHub Issue." >&2
+            exit 1
+          fi
+
+      - name: Setup Node
+        if: steps.resolve.outputs.already_released == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install, type-check, test, and build single-file management.html
+        if: steps.resolve.outputs.already_released == 'false'
+        run: |
+          npm ci
+          npm --workspace apps/web run type-check
+          npx --workspace apps/web vitest run src/features/quotaForecast/forecastEngine.test.ts
+          npm --workspace apps/web run build
+          mkdir -p dist-panel
+          cp apps/web/dist/index.html dist-panel/management.html
+          (cd dist-panel && sha256sum management.html > checksums.txt)
+          ls -lh dist-panel/management.html
+          cat dist-panel/checksums.txt
+
+      - name: Push cpamp-web branch, tag, and publish panel Release (non-latest)
+        if: steps.resolve.outputs.already_released == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.resolve.outputs.upstream_tag }}
+          PANEL_TAG: ${{ steps.resolve.outputs.panel_tag }}
+        run: |
+          git push origin "HEAD:${PANEL_BRANCH}" --force-with-lease
+          git tag -f "${PANEL_TAG}" HEAD
+          git push origin "refs/tags/${PANEL_TAG}" --force
+
+          NOTES=$(printf "Custom OLED + Quota Forecast + Hub One-Click Update panel based on [%s %s](https://github.com/%s/releases/tag/%s).\n\nDeploy to official CPAMP via \`PANEL_PATH=/path/to/management.html\` (zero Go rebuild required).\n" \
+            "$UPSTREAM_REPO" "$UPSTREAM_TAG" "$UPSTREAM_REPO" "$UPSTREAM_TAG")
+
+          if gh release view "${PANEL_TAG}" >/dev/null 2>&1; then
+            gh release upload "${PANEL_TAG}" dist-panel/management.html dist-panel/checksums.txt --clobber
+            gh release edit "${PANEL_TAG}" --latest=false --notes "$NOTES"
+          else
+            gh release create "${PANEL_TAG}" dist-panel/management.html dist-panel/checksums.txt \
+              --latest=false \
+              --title "${PANEL_TAG} (CPAMP ${UPSTREAM_TAG})" \
+              --notes "$NOTES"
+          fi
