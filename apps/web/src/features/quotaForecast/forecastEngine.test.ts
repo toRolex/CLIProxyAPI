@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildProviderPoolForecast,
+  getProviderColor,
+  maskAccountLabel,
+  normalizeProviderKey,
+  type ForecastAccount,
+} from './forecastEngine';
+import {
+  extractRemainingFromHeaderSnapshot,
+  formatAccountErrorSummary,
+} from './quotaDataLoader';
+
+const HOUR_MS = 3_600_000;
+const BASE_NOW_MS = Date.UTC(2026, 11, 25, 12, 0, 0);
+
+const makeCodexAccounts = (): ForecastAccount[] => [
+  {
+    id: 'oauth:codex-titan.json:1',
+    alias: 'rolex.titan@gmail.com',
+    maskedLabel: maskAccountLabel('rolex.titan@gmail.com'),
+    provider: 'codex',
+    originNode: 'Titan local · OAuth',
+    transport: 'oauth',
+    websockets: true,
+    sessionAffinity: true,
+    priority: 10,
+    weight: 1,
+    disabled: false,
+    remaining7d: 40,
+    used7d: 60,
+    remaining5h: 72,
+    resetsAtMs: BASE_NOW_MS + 24 * HOUR_MS,
+    cycleStartMs: BASE_NOW_MS - 144 * HOUR_MS,
+    burnRatePerHour: 1.5,
+    totalCalls: 420,
+    totalTokens: 1_250_000,
+    estimatedCostUsd: 8.4,
+    lastErrorSummary: null,
+    planType: 'plus',
+    historyPoints: [
+      { timestampMs: BASE_NOW_MS - 12 * HOUR_MS, remainingPercent: 58 },
+      { timestampMs: BASE_NOW_MS - 6 * HOUR_MS, remainingPercent: 49 },
+      { timestampMs: BASE_NOW_MS, remainingPercent: 40 },
+    ],
+    historySource: 'observed',
+  },
+  {
+    id: 'apikey:codex:codex-kid',
+    alias: 'codex-kid (cpa-…AFTE)',
+    maskedLabel: maskAccountLabel('codex-kid (cpa-…AFTE)'),
+    provider: 'codex',
+    originNode: 'kiddeair-2 relay (:8316)',
+    transport: 'api-key-relay',
+    websockets: true,
+    sessionAffinity: true,
+    priority: 5,
+    weight: 1,
+    disabled: false,
+    remaining7d: 80,
+    used7d: 20,
+    remaining5h: 90,
+    resetsAtMs: BASE_NOW_MS + 72 * HOUR_MS,
+    cycleStartMs: BASE_NOW_MS - 96 * HOUR_MS,
+    burnRatePerHour: 0.5,
+    totalCalls: 115,
+    totalTokens: 320_000,
+    estimatedCostUsd: 2.1,
+    lastErrorSummary: null,
+    planType: 'team',
+    historyPoints: [
+      { timestampMs: BASE_NOW_MS - 12 * HOUR_MS, remainingPercent: 86 },
+      { timestampMs: BASE_NOW_MS, remainingPercent: 80 },
+    ],
+    historySource: 'observed',
+  },
+];
+
+describe('forecastEngine', () => {
+  it('maps provider colors strictly without painting Codex with Claude terracotta', () => {
+    expect(getProviderColor('claude')).toBe('#e5896e');
+    expect(getProviderColor('codex')).toBe('#88abf4');
+    expect(getProviderColor('codex')).not.toBe('#e5896e');
+    expect(getProviderColor('antigravity')).toBe('#a78bfa');
+    expect(getProviderColor('gemini')).toBe('#38bdf8');
+    expect(getProviderColor('xai')).toBe('#cbd5e1');
+    expect(getProviderColor('kimi')).toBe('#38bdf8');
+    expect(getProviderColor('other')).toBe('#94a3b8');
+
+    expect(normalizeProviderKey('codex-api')).toBe('codex');
+    expect(normalizeProviderKey('anthropic')).toBe('claude');
+    expect(normalizeProviderKey('gemini-cli')).toBe('gemini');
+    expect(normalizeProviderKey('grok')).toBe('xai');
+  });
+
+  it('simulates merged 2-account Codex pool under soonest-reset-first with exact sawtooth reset jump', () => {
+    const forecast = buildProviderPoolForecast({
+      provider: 'codex',
+      accounts: makeCodexAccounts(),
+      nowMs: BASE_NOW_MS,
+      routingPolicy: 'soonest-reset-first',
+      usageMultiplier: 1.0,
+      pastDays: 7,
+      futureDays: 10,
+    });
+
+    // Summed pool starts at 40 + 80 = 120% of 200%, combined burn = 1.5 + 0.5 = 2.0%/h.
+    expect(forecast.activeAccountCount).toBe(2);
+    expect(forecast.healthyAccountCount).toBe(2);
+    expect(forecast.poolCapacityPercent).toBe(200);
+    expect(forecast.currentPoolRemainingPercent).toBeCloseTo(120, 5);
+    expect(forecast.effectiveBurnRatePerHour).toBeCloseTo(2.0, 5);
+    expect(forecast.historySource).toBe('observed');
+
+    // Soonest-reset account (Titan, 40% left, resets at +24h) drains at 2.0%/h -> empties at +20h.
+    expect(forecast.firstEmptyAccount?.accountId).toBe('oauth:codex-titan.json:1');
+    expect(forecast.firstEmptyAccount?.emptyAtHours).toBeCloseTo(20, 4);
+
+    // At +24h, Titan resets from 0% -> 100% (+100% account restore, +100% summed pool jump).
+    expect(forecast.nextReset?.accountId).toBe('oauth:codex-titan.json:1');
+    expect(forecast.nextReset?.inHours).toBeCloseTo(24, 4);
+
+    const firstReset = forecast.resetEvents[0];
+    expect(firstReset).toBeDefined();
+    expect(firstReset?.timeHours).toBeCloseTo(24, 4);
+    expect(firstReset?.accountRestoredPercent).toBeCloseTo(100, 4);
+    expect(firstReset?.poolDeltaPercent).toBeCloseTo(100, 4);
+
+    // Under 1.0x burn (2%/h = 336%/wk > 200%/wk capacity):
+    // 0..20h Titan drains 40->0; 20..24h Kid drains 80->72; 24h Titan resets->100 (next 192h);
+    // 24..60h Kid drains 72->0; 60..72h Titan drains 100->76; 72h Kid resets->100 (next 240h);
+    // 72..110h Titan drains 76->0; 110..160h Kid drains 100->0 -> both empty at t=160h!
+    expect(forecast.poolEmptyAtHours).toBeCloseTo(160, 4);
+
+    // At sustainable 0.5x burn (1.0%/h = 168%/wk < 200%/wk capacity), pool never empties in 10d.
+    const sustainable = buildProviderPoolForecast({
+      provider: 'codex',
+      accounts: makeCodexAccounts(),
+      nowMs: BASE_NOW_MS,
+      routingPolicy: 'soonest-reset-first',
+      usageMultiplier: 0.5,
+      pastDays: 7,
+      futureDays: 10,
+    });
+    expect(sustainable.poolEmptyAtHours).toBeNull();
+  });
+
+  it('detects pool exhaustion accurately under heavy swarm multiplier', () => {
+    const forecast = buildProviderPoolForecast({
+      provider: 'codex',
+      accounts: makeCodexAccounts(),
+      nowMs: BASE_NOW_MS,
+      routingPolicy: 'soonest-reset-first',
+      usageMultiplier: 4.0, // 8%/h combined drain -> 40% + 80% = 120% drains in 15h (before +24h reset)
+      pastDays: 7,
+      futureDays: 5,
+    });
+
+    expect(forecast.firstEmptyAccount?.emptyAtHours).toBeCloseTo(5, 4);
+    expect(forecast.poolEmptyAtHours).toBeCloseTo(15, 4);
+    expect(forecast.poolEmptyAtMs).toBe(BASE_NOW_MS + 15 * HOUR_MS);
+  });
+
+  it('masks emails and long credentials safely by default', () => {
+    expect(maskAccountLabel('rolex.titan@gmail.com')).toBe('ro***@g***.com');
+    expect(maskAccountLabel('m:cpa-1234567890AFTE')).toBe('m:cp…AFTE');
+  });
+
+  it('extracts primary 10080-min weekly window without misreading zero-placeholder secondary as 100% remaining', () => {
+    const exhaustedSnap = extractRemainingFromHeaderSnapshot({
+      timestamp_ms: 1798133807668,
+      header_quota_used_percent: 100,
+      header_quota_recover_at_ms: 1798322566000,
+      header_quota_plan_type: 'pro',
+      response_metadata: {
+        quota: {
+          plan_type: 'pro',
+          summary_window_kind: 'weekly',
+          summary_window_source: 'primary',
+          primary: {
+            used_percent: 100,
+            reset_at_ms: 1798322566000,
+            reset_after_seconds: 188756,
+            window_minutes: 10080,
+          },
+          secondary: {
+            used_percent: 0,
+            reset_after_seconds: 0,
+            window_minutes: 0,
+          },
+          recover_at_ms: 1798322566000,
+          used_percent: 100,
+        },
+      },
+    });
+
+    expect(exhaustedSnap.remaining7d).toBe(0);
+    expect(exhaustedSnap.resetsAtMs).toBe(1798322566000);
+    expect(exhaustedSnap.remaining5h).toBeNull();
+    expect(exhaustedSnap.planType).toBe('pro');
+
+    const rawJsonErr =
+      '{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1798322565}}';
+    expect(formatAccountErrorSummary(rawJsonErr)).toBe('Weekly limit reached (429)');
+  });
+});

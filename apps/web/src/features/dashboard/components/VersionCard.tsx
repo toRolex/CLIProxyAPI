@@ -23,6 +23,7 @@ import { readApiLatestVersion, readManagerStableVersion } from '@/features/syste
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
 import { useManagerUpdates } from '@/features/system/ManagerUpdates';
 import { buildDashboardVersionReleaseURL } from '@/features/dashboard/versionReleaseLinks';
+import { HubUpdateControl } from '@/features/quotaForecast/HubUpdateControl';
 import styles from './VersionCard.module.scss';
 
 interface VersionCardProps {
@@ -582,6 +583,7 @@ export function VersionCard({
             </div>
           </div>
         </div>
+        <HubUpdateControl connectionStatus={connectionStatus} refreshSignal={refreshSignal} />
       </section>
 
       <section className={styles.section}>

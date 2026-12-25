@@ -279,52 +279,52 @@
 }
 
 [data-theme='dark'] {
-  --app-bg: #0a0a0a;
-  --app-bg-gradient: linear-gradient(120deg, #0b1324 0%, #0a1426 50%, #091521 100%);
-  --app-bg-blob-1-start: #1b2a55;
-  --app-bg-blob-1-end: #27325c;
-  --app-bg-blob-2-start: #0f3d59;
-  --app-bg-blob-2-end: #0c4a4f;
-  --app-bg-blob-1-opacity: 0.35;
-  --app-bg-blob-2-opacity: 0.3;
-  --app-bg-blob-blur: 70px;
-  --app-surface: rgba(24, 28, 40, 0.9);
-  --app-surface-strong: #1b1f2a;
-  --app-surface-muted: rgba(255, 255, 255, 0.08);
-  --app-border: rgba(255, 255, 255, 0.08);
-  --app-border-strong: rgba(255, 255, 255, 0.12);
+  --app-bg: #000000;
+  --app-bg-gradient: none;
+  --app-bg-blob-1-start: #000000;
+  --app-bg-blob-1-end: #000000;
+  --app-bg-blob-2-start: #000000;
+  --app-bg-blob-2-end: #000000;
+  --app-bg-blob-1-opacity: 0;
+  --app-bg-blob-2-opacity: 0;
+  --app-bg-blob-blur: 0px;
+  --app-surface: #0e0e0e;
+  --app-surface-strong: #141414;
+  --app-surface-muted: #141414;
+  --app-border: rgba(255, 255, 255, 0.055);
+  --app-border-strong: rgba(255, 255, 255, 0.11);
   --app-shadow: none;
   --app-shadow-soft: none;
-  --app-text-primary: #e5e5e5;
-  --app-text-regular: #a3a3a3;
-  --app-text-muted: #7a7a7a;
-  --app-accent-soft: rgba(96, 165, 250, 0.18);
-  --surface-subtle: rgba(255, 255, 255, 0.06);
-  --surface-subtle-hover: rgba(96, 165, 250, 0.12);
-  --surface-subtle-strong: rgba(96, 165, 250, 0.16);
-  --border-subtle: rgba(255, 255, 255, 0.1);
-  --border-subtle-dashed: rgba(255, 255, 255, 0.14);
+  --app-text-primary: #efefef;
+  --app-text-regular: #9c9c9c;
+  --app-text-muted: #767676;
+  --app-accent-soft: rgba(136, 171, 244, 0.14);
+  --surface-subtle: #141414;
+  --surface-subtle-hover: #1c1c1c;
+  --surface-subtle-strong: #1f1f1f;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-subtle-dashed: rgba(255, 255, 255, 0.1);
 
-  --sidebar-bg-color: rgba(24, 28, 40, 0.42);
-  --sidebar-logo-bg-color: rgba(24, 28, 40, 0.28);
+  --sidebar-bg-color: #000000;
+  --sidebar-logo-bg-color: transparent;
   --sidebar-hover-bg-color: rgba(255, 255, 255, 0.05);
-  --sidebar-text-color: #a3a3a3;
-  --sidebar-active-text-color: #ffffff;
-  --sidebar-shadow: 2px 0 12px rgba(0, 0, 0, 0.5);
+  --sidebar-text-color: #9c9c9c;
+  --sidebar-active-text-color: #efefef;
+  --sidebar-shadow: none;
 
-  --glass-bg: rgba(24, 28, 40, 0.72);
-  --glass-bg-secondary: rgba(255, 255, 255, 0.08);
-  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-bg: #0e0e0e;
+  --glass-bg-secondary: #141414;
+  --glass-border: rgba(255, 255, 255, 0.05);
   --glass-shadow: none;
   --app-input-bg: var(--app-surface-strong);
-  --app-input-bg-focus: var(--app-surface-strong);
+  --app-input-bg-focus: #1a1a1a;
   --app-input-border: var(--app-border-strong);
 
   --bg-secondary: var(--app-bg);
   --bg-primary: var(--app-surface);
   --bg-tertiary: var(--app-surface-muted);
   --bg-hover: var(--app-accent-soft);
-  --bg-quinary: #091521;
+  --bg-quinary: #0a0a0a;
   --bg-error-light: #2b1719;
   --floating-surface: var(--app-surface);
   --floating-border: var(--app-border);
@@ -333,13 +333,13 @@
   --text-primary: var(--app-text-primary);
   --text-secondary: var(--app-text-regular);
   --text-tertiary: var(--app-text-muted);
-  --text-quaternary: #5f6572;
+  --text-quaternary: #5a5a5a;
   --text-muted: var(--app-text-muted);
 
   --border-color: var(--app-border);
-  --border-secondary: rgba(255, 255, 255, 0.06);
+  --border-secondary: rgba(255, 255, 255, 0.05);
   --border-primary: var(--app-border-strong);
-  --border-hover: rgba(96, 165, 250, 0.4);
+  --border-hover: rgba(136, 171, 244, 0.34);
 
   --color-primary: var(--data-blue-base);
   --color-primary-light-3: var(--data-blue-dark-2);
@@ -472,10 +472,11 @@
   --primary-color: var(--color-primary);
   --primary-hover: var(--color-primary-light-3);
   --primary-active: var(--color-primary);
-  --primary-solid: var(--data-blue-base);
-  --primary-solid-hover: var(--data-blue-dark-2);
-  --primary-solid-active: var(--data-blue-base);
-  --primary-ring: rgba(96, 165, 250, 0.28);
+  --primary-contrast: #090909;
+  --primary-solid: #ededed;
+  --primary-solid-hover: #ffffff;
+  --primary-solid-active: #d9d9d9;
+  --primary-ring: rgba(136, 171, 244, 0.28);
   --count-badge-text: var(--data-badge-info-text);
   --shadow: none;
   --shadow-lg: none;

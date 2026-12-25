@@ -24,6 +24,7 @@ import {
   IconSidebarOauth,
   IconSidebarPlugins,
   IconSidebarProviders,
+  IconSidebarQuotaForecast,
   IconSidebarSystem,
   IconSidebarUsage,
 } from '@/components/ui/icons';
@@ -51,6 +52,10 @@ import {
 } from '@/features/plugins/pluginResources';
 import { triggerHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
+import {
+  clearQuotaForecastCache,
+  prefetchLiveQuotaDataset,
+} from '@/features/quotaForecast/quotaDataLoader';
 import { getDemoLogoutPath, prefixRouteBase, stripRouteBase } from '@/features/demo/demoMode';
 import { LANGUAGE_LABEL_KEYS, LANGUAGE_ORDER, STORAGE_KEY_SIDEBAR } from '@/utils/constants';
 import { isSupportedLanguage } from '@/utils/language';
@@ -61,6 +66,7 @@ const GITHUB_REPOSITORY_URL = 'https://github.com/seakee/CPA-Manager-Plus';
 
 const sidebarIcons: Record<string, ReactNode> = {
   dashboard: <IconSidebarDashboard size={SIDEBAR_ICON_SIZE} />,
+  quotaForecast: <IconSidebarQuotaForecast size={SIDEBAR_ICON_SIZE} />,
   aiProviders: <IconSidebarProviders size={SIDEBAR_ICON_SIZE} />,
   authFiles: <IconSidebarAuthFiles size={SIDEBAR_ICON_SIZE} />,
   oauth: <IconSidebarOauth size={SIDEBAR_ICON_SIZE} />,
@@ -238,6 +244,7 @@ function MainLayoutContent({ routeBase = '', demoMode = false }: MainLayoutProps
 
   const logout = useAuthStore((state) => state.logout);
   const connectionStatus = useAuthStore((state) => state.connectionStatus);
+  const managementKey = useAuthStore((state) => state.managementKey);
   const apiBase = useAuthStore((state) => state.apiBase);
   const supportsPlugin = useAuthStore((state) => state.supportsPlugin);
 
@@ -471,6 +478,29 @@ function MainLayoutContent({ routeBase = '', demoMode = false }: MainLayoutProps
     });
   }, [fetchConfig]);
 
+  // Background pre-warm Quota Forecast cache after login so first tab switch is 0ms instant.
+  useEffect(() => {
+    if (connectionStatus !== 'connected') {
+      clearQuotaForecastCache();
+      return;
+    }
+    if (featureAvailability.checking) return;
+    const timer = window.setTimeout(() => {
+      prefetchLiveQuotaDataset({
+        managerServiceBase: featureAvailability.managerServiceBase,
+        managementKey,
+        requestMonitoringAvailable: featureAvailability.requestMonitoringAvailable,
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [
+    connectionStatus,
+    featureAvailability.checking,
+    featureAvailability.managerServiceBase,
+    featureAvailability.requestMonitoringAvailable,
+    managementKey,
+  ]);
+
   const loadPluginResources = useCallback(async () => {
     if (connectionStatus !== 'connected' || !supportsPlugin) {
       setPluginResources([]);
@@ -515,6 +545,15 @@ function MainLayoutContent({ routeBase = '', demoMode = false }: MainLayoutProps
     label: t('nav.dashboard'),
     shortLabel: navShortLabel('nav.dashboard', t('nav.dashboard')),
     icon: sidebarIcons.dashboard,
+  };
+  const quotaForecastNavItem: NavItem = {
+    path: '/quota-forecast',
+    label: t('nav.quota_forecast', { defaultValue: 'Quota Forecast' }),
+    shortLabel: navShortLabel(
+      'nav.quota_forecast',
+      t('nav.quota_forecast', { defaultValue: 'Forecast' })
+    ),
+    icon: sidebarIcons.quotaForecast,
   };
   const usageAnalyticsNavItem = featureAvailability.requestMonitoringAvailable
     ? {
@@ -574,6 +613,7 @@ function MainLayoutContent({ routeBase = '', demoMode = false }: MainLayoutProps
   const navSections: NavItem[][] = [
     [
       dashboardNavItem,
+      quotaForecastNavItem,
       ...(usageAnalyticsNavItem ? [usageAnalyticsNavItem] : []),
       ...(monitoringNavItem ? [monitoringNavItem] : []),
       ...(usageMaintenanceNavItem ? [usageMaintenanceNavItem] : []),

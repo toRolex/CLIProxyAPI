@@ -1,0 +1,601 @@
+import { useId, useMemo, useRef, useState, type MouseEvent } from 'react';
+import type { CurvePoint, ProviderPoolForecast } from './forecastEngine';
+import styles from './QuotaForecastPage.module.scss';
+
+export type ForecastChartMode = 'remaining' | 'drainRate';
+
+interface SawtoothSvgChartProps {
+  forecast: ProviderPoolForecast;
+  mode: ForecastChartMode;
+  windowStartHours: number;
+  windowEndHours: number;
+  showAccounts: boolean;
+  showEmails: boolean;
+  labels: {
+    now: string;
+    empty: string;
+    recorded: string;
+    projected: string;
+    remaining: string;
+    drainRate: string;
+    pinnedHint: string;
+  };
+}
+
+const VIEW_WIDTH = 960;
+const VIEW_HEIGHT = 276;
+const PAD = { top: 28, right: 24, bottom: 38, left: 48 };
+const PLOT_W = VIEW_WIDTH - PAD.left - PAD.right;
+const PLOT_H = VIEW_HEIGHT - PAD.top - PAD.bottom;
+
+const ACCOUNT_OVERLAY_OPACITIES = [0.68, 0.5, 0.36, 0.28];
+
+const formatAxisDate = (timestampMs: number): string => {
+  const date = new Date(timestampMs);
+  const month = date.toLocaleString(undefined, { month: 'short' });
+  return `${month} ${date.getDate()}`;
+};
+
+const formatTooltipDateTime = (timestampMs: number): string => {
+  const date = new Date(timestampMs);
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+};
+
+const formatCompactDuration = (hours: number): string => {
+  if (hours <= 0.05) return 'now';
+  if (hours < 24) return `${hours.toFixed(hours < 10 ? 1 : 0)}h`;
+  const days = Math.floor(hours / 24);
+  const remH = Math.round(hours - days * 24);
+  return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+};
+
+const evaluateCurveAtHour = (
+  points: CurvePoint[],
+  hour: number,
+  mode: ForecastChartMode
+): number | null => {
+  if (points.length === 0) return null;
+  if (hour < points[0]!.timeHours - 1e-4 || hour > points[points.length - 1]!.timeHours + 1e-4) {
+    return null;
+  }
+
+  for (let i = 1; i < points.length; i += 1) {
+    const prev = points[i - 1]!;
+    const curr = points[i]!;
+    if (hour <= curr.timeHours + 1e-6) {
+      const span = curr.timeHours - prev.timeHours;
+      if (span <= 1e-6) {
+        return mode === 'remaining' ? curr.remainingPercent : curr.drainRatePerHour;
+      }
+      const frac = Math.max(0, Math.min(1, (hour - prev.timeHours) / span));
+      if (mode === 'remaining') {
+        return prev.remainingPercent + frac * (curr.remainingPercent - prev.remainingPercent);
+      }
+      return prev.drainRatePerHour;
+    }
+  }
+  const last = points[points.length - 1]!;
+  return mode === 'remaining' ? last.remainingPercent : last.drainRatePerHour;
+};
+
+const buildPolylinePath = (
+  points: CurvePoint[],
+  xOf: (h: number) => number,
+  yOf: (v: number) => number,
+  mode: ForecastChartMode
+): string => {
+  if (points.length === 0) return '';
+  return points
+    .map((pt, idx) => {
+      const x = xOf(pt.timeHours).toFixed(2);
+      const y = yOf(mode === 'remaining' ? pt.remainingPercent : pt.drainRatePerHour).toFixed(2);
+      return `${idx === 0 ? 'M' : 'L'}${x},${y}`;
+    })
+    .join(' ');
+};
+
+const buildAreaPath = (
+  points: CurvePoint[],
+  xOf: (h: number) => number,
+  yOf: (v: number) => number,
+  mode: ForecastChartMode
+): string => {
+  if (points.length < 2) return '';
+  const line = buildPolylinePath(points, xOf, yOf, mode);
+  const baseY = (PAD.top + PLOT_H).toFixed(2);
+  const firstX = xOf(points[0]!.timeHours).toFixed(2);
+  const lastX = xOf(points[points.length - 1]!.timeHours).toFixed(2);
+  return `${line} L${lastX},${baseY} L${firstX},${baseY} Z`;
+};
+
+const clipCurveToWindow = (
+  points: CurvePoint[],
+  startH: number,
+  endH: number,
+  mode: ForecastChartMode,
+  nowMs: number
+): CurvePoint[] => {
+  if (points.length === 0) return [];
+  const inside = points.filter((p) => p.timeHours >= startH && p.timeHours <= endH);
+
+  const result: CurvePoint[] = [];
+  if (points[0]!.timeHours < startH && points[points.length - 1]!.timeHours >= startH) {
+    const val = evaluateCurveAtHour(points, startH, mode);
+    if (val !== null) {
+      result.push({
+        timeHours: startH,
+        timestampMs: nowMs + startH * 3_600_000,
+        remainingPercent: mode === 'remaining' ? val : 0,
+        drainRatePerHour: mode === 'drainRate' ? val : 0,
+      });
+    }
+  }
+
+  result.push(...inside);
+
+  if (points[0]!.timeHours <= endH && points[points.length - 1]!.timeHours > endH) {
+    const val = evaluateCurveAtHour(points, endH, mode);
+    if (val !== null) {
+      result.push({
+        timeHours: endH,
+        timestampMs: nowMs + endH * 3_600_000,
+        remainingPercent: mode === 'remaining' ? val : 0,
+        drainRatePerHour: mode === 'drainRate' ? val : 0,
+      });
+    }
+  }
+
+  return result;
+};
+
+export function SawtoothSvgChart({
+  forecast,
+  mode,
+  windowStartHours,
+  windowEndHours,
+  showAccounts,
+  showEmails,
+  labels,
+}: SawtoothSvgChartProps) {
+  const uid = useId().replace(/:/g, '');
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [hoverHour, setHoverHour] = useState<number | null>(null);
+  const [pinnedHour, setPinnedHour] = useState<number | null>(null);
+
+  const spanHours = Math.max(12, windowEndHours - windowStartHours);
+  const xOf = (hour: number) => PAD.left + ((hour - windowStartHours) / spanHours) * PLOT_W;
+
+  const yMax = useMemo(() => {
+    if (mode === 'remaining') {
+      return Math.max(100, forecast.poolCapacityPercent);
+    }
+    let peak = 1;
+    for (const pt of forecast.pastCurve) {
+      if (pt.drainRatePerHour > peak) peak = pt.drainRatePerHour;
+    }
+    for (const pt of forecast.futureCurve) {
+      if (pt.drainRatePerHour > peak) peak = pt.drainRatePerHour;
+    }
+    return Math.max(2, Math.ceil(peak * 1.25));
+  }, [forecast.futureCurve, forecast.pastCurve, forecast.poolCapacityPercent, mode]);
+
+  const yOf = (value: number) => {
+    const clamped = Math.max(0, Math.min(yMax, value));
+    return PAD.top + PLOT_H - (clamped / yMax) * PLOT_H;
+  };
+
+  const clippedPast = useMemo(
+    () => clipCurveToWindow(forecast.pastCurve, windowStartHours, windowEndHours, mode, forecast.nowMs),
+    [forecast.nowMs, forecast.pastCurve, mode, windowEndHours, windowStartHours]
+  );
+
+  const clippedFuture = useMemo(
+    () => clipCurveToWindow(forecast.futureCurve, windowStartHours, windowEndHours, mode, forecast.nowMs),
+    [forecast.futureCurve, forecast.nowMs, mode, windowEndHours, windowStartHours]
+  );
+
+  const yTicks = useMemo(() => {
+    if (mode === 'remaining') {
+      return [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax];
+    }
+    return [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax];
+  }, [mode, yMax]);
+
+  const xTicks = useMemo(() => {
+    const ticks: Array<{ hour: number; label: string }> = [];
+    const stepDays = spanHours <= 168 ? 1 : 2;
+    const startDay = Math.ceil(windowStartHours / 24);
+    const endDay = Math.floor(windowEndHours / 24);
+    for (let d = startDay; d <= endDay; d += stepDays) {
+      const hour = d * 24;
+      if (Math.abs(hour) < 6) continue;
+      ticks.push({
+        hour,
+        label: formatAxisDate(forecast.nowMs + hour * 3_600_000),
+      });
+    }
+    return ticks;
+  }, [forecast.nowMs, spanHours, windowEndHours, windowStartHours]);
+
+  const nowInWindow = windowStartHours <= 0 && windowEndHours >= 0;
+  const nowX = xOf(0);
+
+  const visibleResets = useMemo(
+    () =>
+      mode === 'remaining'
+        ? forecast.resetEvents.filter(
+            (ev) => ev.timeHours >= windowStartHours && ev.timeHours <= windowEndHours
+          )
+        : [],
+    [forecast.resetEvents, mode, windowEndHours, windowStartHours]
+  );
+
+  const emptyMarkerInWindow =
+    mode === 'remaining' &&
+    forecast.poolEmptyAtHours !== null &&
+    forecast.poolEmptyAtHours >= windowStartHours &&
+    forecast.poolEmptyAtHours <= windowEndHours;
+
+  const activeHour = pinnedHour ?? hoverHour;
+
+  const hoverSnapshot = useMemo(() => {
+    if (activeHour === null) return null;
+    const isProjected = activeHour > 0;
+    const poolVal = isProjected
+      ? evaluateCurveAtHour(forecast.futureCurve, activeHour, mode)
+      : evaluateCurveAtHour(forecast.pastCurve, activeHour, mode);
+
+    if (poolVal === null) return null;
+
+    const perAccount = showAccounts
+      ? forecast.accountTraces
+          .map((trace) => {
+            const val = isProjected
+              ? evaluateCurveAtHour(trace.futureCurve, activeHour, mode)
+              : evaluateCurveAtHour(trace.pastCurve, activeHour, mode);
+            return val === null
+              ? null
+              : {
+                  id: trace.accountId,
+                  label: showEmails ? trace.alias : trace.maskedLabel,
+                  value: val,
+                };
+          })
+          .filter((item): item is { id: string; label: string; value: number } => item !== null)
+      : [];
+
+    return {
+      hour: activeHour,
+      timestampMs: forecast.nowMs + activeHour * 3_600_000,
+      isProjected,
+      value: poolVal,
+      perAccount,
+    };
+  }, [activeHour, forecast, mode, showAccounts, showEmails]);
+
+  const resolveHourFromPointer = (event: MouseEvent<SVGSVGElement>): number | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const localX = ((event.clientX - rect.left) / rect.width) * VIEW_WIDTH;
+    const clampedX = Math.max(PAD.left, Math.min(PAD.left + PLOT_W, localX));
+    const ratio = (clampedX - PAD.left) / PLOT_W;
+    return windowStartHours + ratio * spanHours;
+  };
+
+  const handleMouseMove = (event: MouseEvent<SVGSVGElement>) => {
+    const h = resolveHourFromPointer(event);
+    if (h !== null) setHoverHour(h);
+  };
+
+  const handleClick = (event: MouseEvent<SVGSVGElement>) => {
+    const h = resolveHourFromPointer(event);
+    if (h === null) return;
+    if (pinnedHour !== null && Math.abs(pinnedHour - h) < spanHours * 0.025) {
+      setPinnedHour(null);
+      return;
+    }
+    setPinnedHour(h);
+  };
+
+  const pastGradId = `qf-past-grad-${uid}`;
+  const futureGradId = `qf-future-grad-${uid}`;
+  const plotClipId = `qf-plot-clip-${uid}`;
+
+  return (
+    <div className={styles.chartWrap}>
+      {hoverSnapshot && (
+        <div className={styles.chartTooltip}>
+          <div className={styles.chartTooltipHeader}>
+            <span className={styles.chartTooltipTime}>
+              {formatTooltipDateTime(hoverSnapshot.timestampMs)}
+            </span>
+            <span className={styles.chartTooltipPhase}>
+              {hoverSnapshot.isProjected ? labels.projected : labels.recorded}
+              {pinnedHour !== null ? ` · ${labels.pinnedHint}` : ''}
+            </span>
+          </div>
+          <div className={styles.chartTooltipValue}>
+            <span className={styles.providerDot} style={{ background: forecast.color }} />
+            <strong>
+              {mode === 'remaining'
+                ? `${hoverSnapshot.value.toFixed(0)}% / ${forecast.poolCapacityPercent}%`
+                : `${hoverSnapshot.value.toFixed(2)}%/h`}
+            </strong>
+            <span className={styles.chartTooltipMetric}>
+              {mode === 'remaining' ? labels.remaining : labels.drainRate}
+            </span>
+          </div>
+          {hoverSnapshot.perAccount.length > 0 && (
+            <div className={styles.chartTooltipAccounts}>
+              {hoverSnapshot.perAccount.slice(0, 5).map((item) => (
+                <div key={item.id} className={styles.chartTooltipAccountRow}>
+                  <span className={styles.chartTooltipAccountName}>{item.label}</span>
+                  <span className={styles.chartTooltipAccountVal}>
+                    {mode === 'remaining' ? `${item.value.toFixed(0)}%` : `${item.value.toFixed(2)}%/h`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <svg
+        ref={svgRef}
+        className={styles.chartSvg}
+        viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
+        role="img"
+        aria-label={`${forecast.label} quota forecast`}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={() => setHoverHour(null)}
+        onClick={handleClick}
+      >
+        <defs>
+          <linearGradient id={pastGradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={forecast.color} stopOpacity="0.22" />
+            <stop offset="100%" stopColor={forecast.color} stopOpacity="0.01" />
+          </linearGradient>
+          <linearGradient id={futureGradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={forecast.color} stopOpacity="0.11" />
+            <stop offset="100%" stopColor={forecast.color} stopOpacity="0.0" />
+          </linearGradient>
+          <clipPath id={plotClipId}>
+            <rect x={PAD.left} y={PAD.top - 12} width={PLOT_W} height={PLOT_H + 16} />
+          </clipPath>
+        </defs>
+
+        {/* Horizontal gridlines + Y-axis labels */}
+        {yTicks.map((tick) => {
+          const y = yOf(tick);
+          return (
+            <g key={tick}>
+              <line
+                x1={PAD.left}
+                x2={PAD.left + PLOT_W}
+                y1={y}
+                y2={y}
+                className={styles.gridLine}
+              />
+              <text x={PAD.left - 10} y={y + 4} textAnchor="end" className={styles.axisText}>
+                {mode === 'remaining' ? `${tick}%` : `${tick.toFixed(1)}`}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* X-axis date ticks */}
+        {xTicks.map((tick) => {
+          const x = xOf(tick.hour);
+          return (
+            <g key={tick.hour}>
+              <line
+                x1={x}
+                x2={x}
+                y1={PAD.top + PLOT_H}
+                y2={PAD.top + PLOT_H + 5}
+                className={styles.axisTick}
+              />
+              <text
+                x={x}
+                y={PAD.top + PLOT_H + 21}
+                textAnchor="middle"
+                className={styles.axisText}
+              >
+                {tick.label}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Clipped curves & fills */}
+        <g clipPath={`url(#${plotClipId})`}>
+          {clippedPast.length >= 2 && (
+            <path
+              d={buildAreaPath(clippedPast, xOf, yOf, mode)}
+              fill={`url(#${pastGradId})`}
+            />
+          )}
+          {clippedFuture.length >= 2 && (
+            <path
+              d={buildAreaPath(clippedFuture, xOf, yOf, mode)}
+              fill={`url(#${futureGradId})`}
+            />
+          )}
+
+          {/* Optional per-account dashed overlays */}
+          {showAccounts &&
+            forecast.accountTraces.map((trace, idx) => {
+              const opacity = ACCOUNT_OVERLAY_OPACITIES[idx % ACCOUNT_OVERLAY_OPACITIES.length]!;
+              const tracePast = clipCurveToWindow(
+                trace.pastCurve,
+                windowStartHours,
+                windowEndHours,
+                mode,
+                forecast.nowMs
+              );
+              const traceFuture = clipCurveToWindow(
+                trace.futureCurve,
+                windowStartHours,
+                windowEndHours,
+                mode,
+                forecast.nowMs
+              );
+              return (
+                <g key={trace.accountId} opacity={opacity}>
+                  {tracePast.length >= 2 && (
+                    <path
+                      d={buildPolylinePath(tracePast, xOf, yOf, mode)}
+                      fill="none"
+                      stroke={forecast.color}
+                      strokeWidth="1.25"
+                      strokeDasharray="3 3"
+                    />
+                  )}
+                  {traceFuture.length >= 2 && (
+                    <path
+                      d={buildPolylinePath(traceFuture, xOf, yOf, mode)}
+                      fill="none"
+                      stroke={forecast.color}
+                      strokeWidth="1.25"
+                      strokeDasharray="2 4"
+                    />
+                  )}
+                </g>
+              );
+            })}
+
+          {/* Primary solid recorded curve */}
+          {clippedPast.length >= 2 && (
+            <path
+              d={buildPolylinePath(clippedPast, xOf, yOf, mode)}
+              fill="none"
+              stroke={forecast.color}
+              strokeWidth="2.2"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          )}
+
+          {/* Primary dashed projected sawtooth curve */}
+          {clippedFuture.length >= 2 && (
+            <path
+              d={buildPolylinePath(clippedFuture, xOf, yOf, mode)}
+              fill="none"
+              stroke={forecast.color}
+              strokeWidth="2.1"
+              strokeDasharray="5 4"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          )}
+        </g>
+
+        {/* Vertical Now hairline extending into x-axis */}
+        {nowInWindow && (
+          <g>
+            <line
+              x1={nowX}
+              x2={nowX}
+              y1={PAD.top - 4}
+              y2={PAD.top + PLOT_H + 8}
+              className={styles.nowLine}
+            />
+            <circle
+              cx={nowX}
+              cy={yOf(
+                mode === 'remaining'
+                  ? forecast.currentPoolRemainingPercent
+                  : forecast.effectiveBurnRatePerHour
+              )}
+              r="3.8"
+              fill={forecast.color}
+              stroke="var(--app-surface)"
+              strokeWidth="1.6"
+            />
+            <text x={nowX} y={PAD.top + PLOT_H + 22} textAnchor="middle" className={styles.nowLabel}>
+              {labels.now}
+            </text>
+          </g>
+        )}
+
+        {/* Sawtooth reset jump annotations (+100%, etc.) */}
+        {visibleResets.slice(0, 8).map((ev, index) => {
+          const x = xOf(ev.timeHours);
+          const yTop = yOf(ev.afterPoolPercent);
+          const labelY = Math.max(PAD.top - 8, yTop - 9);
+          return (
+            <g key={`${ev.accountId}-${ev.timeHours}-${index}`}>
+              <circle
+                cx={x}
+                cy={yTop}
+                r="2.8"
+                fill={forecast.color}
+                opacity="0.92"
+              />
+              <text
+                x={x}
+                y={labelY}
+                textAnchor="middle"
+                className={styles.resetAnnotation}
+                fill={forecast.color}
+              >
+                +{Math.round(ev.accountRestoredPercent)}%
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Pool Empty ring marker */}
+        {emptyMarkerInWindow && forecast.poolEmptyAtHours !== null && (
+          <g>
+            <circle
+              cx={xOf(forecast.poolEmptyAtHours)}
+              cy={yOf(0)}
+              r="5"
+              fill="var(--app-surface)"
+              stroke="#f87171"
+              strokeWidth="2"
+            />
+            <text
+              x={Math.min(PAD.left + PLOT_W - 46, Math.max(PAD.left + 46, xOf(forecast.poolEmptyAtHours) + 22))}
+              y={yOf(0) - 11}
+              textAnchor="middle"
+              className={styles.emptyAnnotation}
+            >
+              {labels.empty} {formatCompactDuration(forecast.poolEmptyAtHours)}
+            </text>
+          </g>
+        )}
+
+        {/* Interactive hover / pinned crosshair */}
+        {hoverSnapshot && (
+          <g pointerEvents="none">
+            <line
+              x1={xOf(hoverSnapshot.hour)}
+              x2={xOf(hoverSnapshot.hour)}
+              y1={PAD.top}
+              y2={PAD.top + PLOT_H}
+              className={styles.crosshairLine}
+            />
+            <circle
+              cx={xOf(hoverSnapshot.hour)}
+              cy={yOf(hoverSnapshot.value)}
+              r="4.5"
+              fill={forecast.color}
+              stroke="var(--app-surface)"
+              strokeWidth="2"
+            />
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+}
