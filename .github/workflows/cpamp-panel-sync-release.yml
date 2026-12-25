@@ -38,9 +38,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git remote add cpamp-upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
-          git fetch cpamp-upstream --tags --prune
-
           TAG="${{ github.event.inputs.upstream_tag }}"
           if [ -z "$TAG" ]; then
             TAG=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')
@@ -50,11 +47,16 @@ jobs:
             exit 1
           fi
 
+          # Fetch only the target tag into a private ref namespace so CPAMP tags
+          # never collide with CLIProxyAPI tags in this single repository.
+          git remote add cpamp-upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
+          git fetch --no-tags cpamp-upstream "refs/tags/${TAG}:refs/cpamp-upstream/${TAG}"
+
           PANEL_TAG="panel-${TAG}-${FORK_SUFFIX}"
           echo "upstream_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "panel_tag=${PANEL_TAG}" >> "$GITHUB_OUTPUT"
 
-          if [ "${{ github.event.inputs.force }}" != "true" ] && git rev-parse -q --verify "refs/tags/${PANEL_TAG}" >/dev/null; then
+          if [ "${{ github.event.inputs.force }}" != "true" ] && gh release view "${PANEL_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "already_released=true" >> "$GITHUB_OUTPUT"
             echo "Panel release ${PANEL_TAG} already exists; skipping."
           else
@@ -70,15 +72,18 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          OLD_BASE=$(git describe --tags --abbrev=0 --match 'v*' --exclude 'panel-*' --exclude '*-rolex.*' HEAD || true)
-          echo "Current CPAMP upstream base: ${OLD_BASE:-<unknown>}, target: ${UPSTREAM_TAG}"
+          TARGET_REF="refs/cpamp-upstream/${UPSTREAM_TAG}"
+          TARGET_SHA=$(git rev-parse "${TARGET_REF}^{commit}")
+          OLD_BASE=$(git rev-parse HEAD~1)
+          echo "Current CPAMP parent: ${OLD_BASE}, target ${UPSTREAM_TAG}: ${TARGET_SHA}"
+
+          if [ "$OLD_BASE" = "$TARGET_SHA" ]; then
+            echo "Already based on ${UPSTREAM_TAG}; no rebase needed."
+            exit 0
+          fi
 
           set +e
-          if [ -n "$OLD_BASE" ]; then
-            git rebase --onto "${UPSTREAM_TAG}" "${OLD_BASE}" HEAD
-          else
-            git rebase "${UPSTREAM_TAG}"
-          fi
+          git rebase --onto "${TARGET_SHA}" "${OLD_BASE}" HEAD
           STATUS=$?
           set -e
 
@@ -88,11 +93,11 @@ jobs:
             TITLE="CPAMP panel upstream sync conflict: ${UPSTREAM_TAG}"
             BODY=$(printf "Automated rebase of \`%s\` onto \`%s@%s\` hit conflicts.\n\nConflicting files:\n\`\`\`\n%s\n\`\`\`\n\nWorkflow run: %s/%s/actions/runs/%s\n" \
               "$PANEL_BRANCH" "$UPSTREAM_REPO" "$UPSTREAM_TAG" "${CONFLICTS:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
-            EXISTING=$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
+            EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
             if [ -n "$EXISTING" ]; then
-              gh issue comment "$EXISTING" --body "$BODY"
+              gh issue comment --repo "${GITHUB_REPOSITORY}" "$EXISTING" --body "$BODY"
             else
-              gh issue create --title "$TITLE" --body "$BODY"
+              gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY"
             fi
             echo "Rebase conflict detected; notified via GitHub Issue." >&2
             exit 1
@@ -132,11 +137,12 @@ jobs:
           NOTES=$(printf "Custom OLED + Quota Forecast + Hub One-Click Update panel based on [%s %s](https://github.com/%s/releases/tag/%s).\n\nDeploy to official CPAMP via \`PANEL_PATH=/path/to/management.html\` (zero Go rebuild required).\n" \
             "$UPSTREAM_REPO" "$UPSTREAM_TAG" "$UPSTREAM_REPO" "$UPSTREAM_TAG")
 
-          if gh release view "${PANEL_TAG}" >/dev/null 2>&1; then
-            gh release upload "${PANEL_TAG}" dist-panel/management.html dist-panel/checksums.txt --clobber
-            gh release edit "${PANEL_TAG}" --latest=false --notes "$NOTES"
+          if gh release view "${PANEL_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${PANEL_TAG}" dist-panel/management.html dist-panel/checksums.txt --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "${PANEL_TAG}" --repo "${GITHUB_REPOSITORY}" --latest=false --notes "$NOTES"
           else
             gh release create "${PANEL_TAG}" dist-panel/management.html dist-panel/checksums.txt \
+              --repo "${GITHUB_REPOSITORY}" \
               --latest=false \
               --title "${PANEL_TAG} (CPAMP ${UPSTREAM_TAG})" \
               --notes "$NOTES"
