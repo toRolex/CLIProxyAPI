@@ -82,6 +82,7 @@ jobs:
             exit 0
           fi
 
+          PRE_REBASE_HEAD=$(git rev-parse HEAD)
           set +e
           git rebase --onto "${TARGET_SHA}" "${OLD_BASE}" HEAD
           STATUS=$?
@@ -101,6 +102,16 @@ jobs:
             fi
             echo "Rebase conflict detected; notified via GitHub Issue." >&2
             exit 1
+          fi
+
+          # Preserve .github/workflows exactly as on origin/cpamp-web so GITHUB_TOKEN
+          # never hits the GitHub App `workflows` permission rejection when upstream edits CI files.
+          if ! git diff --quiet "${PRE_REBASE_HEAD}" HEAD -- .github/workflows; then
+            git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
+            git checkout "${PRE_REBASE_HEAD}" -- .github/workflows 2>/dev/null || true
+            if ! git diff --cached --quiet; then
+              git commit --amend --no-edit
+            fi
           fi
 
       - name: Setup Node
