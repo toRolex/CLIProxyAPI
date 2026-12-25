@@ -63,7 +63,11 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 		util.SetProxy(sdkCfg, client)
 	}
 
-	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, latestReleaseURL, nil)
+	releaseEndpoint := latestReleaseURL
+	if repo := strings.TrimSpace(os.Getenv("CPA_RELEASE_REPO")); repo != "" {
+		releaseEndpoint = fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
+	}
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, releaseEndpoint, nil)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "request_create_failed", "message": err.Error()})
 		return

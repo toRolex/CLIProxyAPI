@@ -154,9 +154,10 @@ jobs:
 
           if gh release view "${FORK_TAG}" >/dev/null 2>&1; then
             gh release upload "${FORK_TAG}" dist/CLIProxyAPI_*.tar.gz dist/checksums.txt --clobber
-            gh release edit "${FORK_TAG}" --notes "$NOTES"
+            gh release edit "${FORK_TAG}" --latest --notes "$NOTES"
           else
             gh release create "${FORK_TAG}" dist/CLIProxyAPI_*.tar.gz dist/checksums.txt \
+              --latest \
               --title "${FORK_TAG} (upstream ${UPSTREAM_TAG})" \
               --notes "$NOTES"
           fi
