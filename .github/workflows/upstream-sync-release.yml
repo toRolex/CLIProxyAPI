@@ -76,6 +76,7 @@ jobs:
           OLD_BASE=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-rolex.*' HEAD || true)
           echo "Current upstream base: ${OLD_BASE:-<unknown>}, target: ${UPSTREAM_TAG}"
 
+          PRE_REBASE_HEAD=$(git rev-parse HEAD)
           set +e
           if [ -n "$OLD_BASE" ]; then
             git rebase --onto "${UPSTREAM_TAG}" "${OLD_BASE}" HEAD
@@ -99,6 +100,15 @@ jobs:
             fi
             echo "Rebase conflict detected; notified via GitHub Issue." >&2
             exit 1
+          fi
+
+          # Keep .github/workflows unchanged relative to origin so GITHUB_TOKEN push never fails.
+          if ! git diff --quiet "${PRE_REBASE_HEAD}" HEAD -- .github/workflows; then
+            git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
+            git checkout "${PRE_REBASE_HEAD}" -- .github/workflows 2>/dev/null || true
+            if ! git diff --cached --quiet; then
+              git commit --amend --no-edit
+            fi
           fi
 
       - name: Setup Go
