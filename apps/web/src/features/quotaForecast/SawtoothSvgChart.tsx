@@ -15,6 +15,7 @@ interface SawtoothSvgChartProps {
     now: string;
     empty: string;
     recorded: string;
+    firstReading: string;
     projected: string;
     remaining: string;
     drainRate: string;
@@ -55,12 +56,30 @@ const formatCompactDuration = (hours: number): string => {
   return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
 };
 
+const historicalPointAt = (points: CurvePoint[], hour: number) => {
+  let lo = 0;
+  let hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (points[mid]!.timeHours <= hour) lo = mid + 1;
+    else hi = mid;
+  }
+  const point = points[lo - 1];
+  if (!point || (hour > point.timeHours && (!points[lo] || points[lo]!.gapBefore))) return null;
+  return point;
+};
+
 const evaluateCurveAtHour = (
   points: CurvePoint[],
   hour: number,
   mode: ForecastChartMode
 ): number | null => {
   if (points.length === 0) return null;
+  if (points[0]!.gapBefore !== undefined) {
+    const point = historicalPointAt(points, hour);
+    if (!point) return null;
+    return mode === 'remaining' ? point.remainingPercent : point.drainRatePerHour;
+  }
   if (hour < points[0]!.timeHours - 1e-4 || hour > points[points.length - 1]!.timeHours + 1e-4) {
     return null;
   }
@@ -84,11 +103,6 @@ const evaluateCurveAtHour = (
   const curr = points[lo]!;
   if (hour <= curr.timeHours + 1e-6) {
     const prev = points[lo - 1]!;
-    if (curr.gapBefore !== undefined) {
-      if (hour >= curr.timeHours) return mode === 'remaining' ? curr.remainingPercent : curr.drainRatePerHour;
-      if (curr.gapBefore && hour > prev.timeHours) return null;
-      return mode === 'remaining' ? prev.remainingPercent : prev.drainRatePerHour;
-    }
     const span = curr.timeHours - prev.timeHours;
     if (span <= 1e-6) {
       return mode === 'remaining' ? curr.remainingPercent : curr.drainRatePerHour;
@@ -211,7 +225,10 @@ export function SawtoothSvgChart({
 
   const yMax = useMemo(() => {
     if (mode === 'remaining') {
-      return Math.max(100, forecast.poolCapacityPercent);
+      return forecast.pastCurve.reduce(
+        (peak, point) => Math.max(peak, point.capacityPercent ?? 0),
+        Math.max(100, forecast.poolCapacityPercent)
+      );
     }
     let peak = 1;
     for (const pt of forecast.pastCurve) {
@@ -338,6 +355,7 @@ export function SawtoothSvgChart({
   const hoverSnapshot = useMemo(() => {
     if (activeHour === null) return null;
     const isProjected = activeHour > 0;
+    const past = isProjected ? null : historicalPointAt(forecast.pastCurve, activeHour);
     const poolVal = isProjected
       ? evaluateCurveAtHour(forecast.futureCurve, activeHour, mode)
       : evaluateCurveAtHour(forecast.pastCurve, activeHour, mode);
@@ -365,6 +383,7 @@ export function SawtoothSvgChart({
       hour: activeHour,
       timestampMs: forecast.nowMs + activeHour * 3_600_000,
       isProjected,
+      capacity: past?.capacityPercent ?? forecast.poolCapacityPercent,
       value: poolVal,
       perAccount,
     };
@@ -433,7 +452,7 @@ export function SawtoothSvgChart({
             <span className={styles.providerDot} style={{ background: forecast.color }} />
             <strong>
               {mode === 'remaining'
-                ? `${hoverSnapshot.value.toFixed(0)}% / ${forecast.poolCapacityPercent}%`
+                ? `${hoverSnapshot.value.toFixed(0)}% / ${hoverSnapshot.capacity}%`
                 : `${hoverSnapshot.value.toFixed(2)}%/h`}
             </strong>
             <span className={styles.chartTooltipMetric}>
@@ -608,6 +627,21 @@ export function SawtoothSvgChart({
             </text>
           </g>
         )}
+
+        {mode === 'remaining' && clippedPast.map((point) => {
+          if (!point.addedCapacity) return null;
+          const x = xOf(point.timeHours);
+          return (
+            <g key={point.timestampMs}>
+              <line x1={x} x2={x} y1={PAD.top} y2={PAD.top + PLOT_H}
+                stroke={forecast.color} strokeDasharray="2 4" opacity={0.55} />
+              <text x={Math.max(PAD.left + 68, Math.min(x, PAD.left + PLOT_W - 68))}
+                y={PAD.top - 8} textAnchor="middle" className={styles.resetAnnotation} fill={forecast.color}>
+                {labels.firstReading} +{point.addedCapacity}%
+              </text>
+            </g>
+          );
+        })}
 
         {/* Sawtooth reset jump annotations (+100%, etc.) */}
         {visibleResets.slice(0, 8).map((ev, index) => {

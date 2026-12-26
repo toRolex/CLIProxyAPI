@@ -5494,6 +5494,7 @@
     "already_exhausted": "{{count}} 个账号已耗尽",
     "weekly_window": "7d 周限额",
     "limit_exhausted": "周限额已耗尽",
+    "first_reading": "首次记录 · 容量",
     "last_reading": "上次采集",
     "history_observed": "历史快照合计 ({{count}} 点)",
     "history_estimated": "暂无完整快照",

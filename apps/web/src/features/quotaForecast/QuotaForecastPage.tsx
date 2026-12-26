@@ -734,6 +734,7 @@ export function QuotaForecastPage() {
     () => ({
       now: t('quota_forecast.now', { defaultValue: 'Now' }),
       empty: t('quota_forecast.empty_marker', { defaultValue: 'Empty' }),
+      firstReading: t('quota_forecast.first_reading', { defaultValue: 'New capacity' }),
       recorded: t('quota_forecast.recorded', { defaultValue: 'Last readings as of this time' }),
       projected: t('quota_forecast.projected', { defaultValue: 'Projected' }),
       remaining: t('quota_forecast.remaining', { defaultValue: 'Remaining' }),

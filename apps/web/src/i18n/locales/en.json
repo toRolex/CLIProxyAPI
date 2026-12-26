@@ -5499,6 +5499,7 @@
     "already_exhausted": "{{count}} exhausted",
     "weekly_window": "7d weekly",
     "limit_exhausted": "Limit exhausted",
+    "first_reading": "First seen · capacity",
     "last_reading": "Last reading",
     "history_observed": "Snapshot totals ({{count}} pts)",
     "history_estimated": "No complete snapshots",

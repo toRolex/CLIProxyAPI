@@ -119,6 +119,8 @@ export interface ForecastAccount {
 
 export interface CurvePoint {
   gapBefore?: boolean;
+  capacityPercent?: number;
+  addedCapacity?: number;
   timeHours: number;
   timestampMs: number;
   remainingPercent: number;
@@ -342,55 +344,23 @@ export function buildProviderPoolForecast(
   const horizonHours = Math.max(24, futureDays * 24);
   const safeMultiplier = Number.isFinite(usageMultiplier) && usageMultiplier >= 0 ? usageMultiplier : 1;
 
-  if (poolCount === 0) {
-    return {
-      provider,
-      label: getProviderLabel(provider),
-      color: getProviderColor(provider),
-      accounts,
-      activeAccountCount: 0,
-      healthyAccountCount: 0,
-      exhaustedAccountCount: 0,
-      poolCapacityPercent: 100,
-      nowMs,
-      routingPolicy,
-      usageMultiplier: safeMultiplier,
-      historySource: 'unavailable',
-      observedPointCount: 0,
-      currentPoolRemainingPercent: 0,
-      baseBurnRatePerHour: 0,
-      effectiveBurnRatePerHour: 0,
-      poolEmptyAtHours: null,
-      poolEmptyAtMs: null,
-      firstEmptyAccount: null,
-      nextReset: null,
-      resetEvents: [],
-      pastCurve: [],
-      futureCurve: [
-        { timeHours: 0, timestampMs: nowMs, remainingPercent: 0, drainRatePerHour: 0 },
-        { timeHours: horizonHours, timestampMs: nowMs + horizonHours * HOUR_MS, remainingPercent: 0, drainRatePerHour: 0 },
-      ],
-      accountTraces: [],
-    };
-  }
-
   const poolCapacityPercent = poolCount * 100;
   const healthyAccountCount = activeAccounts.filter((acc) => clampPercent(acc.remaining7d) > EPS).length;
   const exhaustedAccountCount = poolCount - healthyAccountCount;
 
-  const perAccountBurnRates = new Map<string, number>();
   let baseBurnRatePerHour = 0;
   const pastWindowStartMs = nowMs - pastHours * HOUR_MS;
   const observations = new Map<number, Map<string, ObservedQuotaPoint>>();
   const pastTracesByAccount = new Map<string, CurvePoint[]>();
   for (const acc of activeAccounts) {
     const rate = resolveAccountBurnRate(acc, burnWindowHours);
-    perAccountBurnRates.set(acc.id, rate);
     baseBurnRatePerHour += rate;
+  }
+  for (const acc of accounts) {
     pastTracesByAccount.set(acc.id, []);
     for (const pt of acc.historyPoints ?? []) {
       if (!Number.isFinite(pt.timestampMs) || !Number.isFinite(pt.remainingPercent) ||
-          pt.timestampMs > nowMs || pt.timestampMs < pastWindowStartMs - 24 * HOUR_MS) continue;
+          pt.timestampMs > nowMs) continue;
       const batch = observations.get(pt.timestampMs) ?? new Map<string, ObservedQuotaPoint>();
       batch.set(acc.id, pt);
       observations.set(pt.timestampMs, batch);
@@ -400,25 +370,42 @@ export function buildProviderPoolForecast(
   // Replay only evidence available at that instant. Never interpolate from a later reading.
   const latest = new Map<string, ObservedQuotaPoint>();
   const pastCurve: CurvePoint[] = [];
-  let validUntil = 0;
+  const seen = new Set<string>();
   const windowStart = new Map<CurvePoint[], number>();
+  const expiresAt = (point: ObservedQuotaPoint) =>
+    Math.min(point.timestampMs + 24 * HOUR_MS, point.resetMs || Infinity);
+
   for (const [timestampMs, batch] of [...observations].sort(([a], [b]) => a - b)) {
-    for (const [id, point] of batch) latest.set(id, point);
-    if (timestampMs < pastWindowStartMs || latest.size !== poolCount) continue;
-    const expires = Math.min(...Array.from(latest.values(), point =>
-      Math.min(point.timestampMs + 24 * HOUR_MS, point.resetMs || Infinity)));
-    if (timestampMs >= expires) continue;
-    const gapBefore = timestampMs >= validUntil;
-    validUntil = expires;
+    let gapBefore = pastCurve.length === 0;
+    for (const [id, point] of latest) {
+      if (expiresAt(point) <= timestampMs) {
+        latest.delete(id);
+        gapBefore = true;
+      }
+    }
+    const hadHistory = seen.size > 0;
+    let addedCapacity = 0;
+    let changed = gapBefore;
+    for (const [id, point] of batch) {
+      if (expiresAt(point) <= timestampMs) continue;
+      if (!latest.has(id)) changed = true;
+      if (hadHistory && !seen.has(id)) addedCapacity += 100;
+      seen.add(id);
+      latest.set(id, point);
+    }
+    if (timestampMs < pastWindowStartMs || !latest.size) continue;
     const append = (curve: CurvePoint[], remainingPercent: number) => {
       // Use a trailing hour, so two accounts reporting milliseconds apart cannot spike the rate.
-      let start = gapBefore ? curve.length : windowStart.get(curve) ?? 0;
+      let start = changed ? curve.length : windowStart.get(curve) ?? 0;
       while (start + 1 < curve.length && curve[start + 1]!.timestampMs <= timestampMs - HOUR_MS) start++;
       windowStart.set(curve, start);
       const prev = curve[start];
       const elapsed = prev ? Math.max(1, (timestampMs - prev.timestampMs) / HOUR_MS) : 1;
+      const pool = curve === pastCurve;
+      const disconnected = gapBefore || (!pool && curve[curve.length - 1]?.timestampMs !== pastCurve[pastCurve.length - 1]?.timestampMs);
       curve.push({
-        timestampMs, timeHours: (timestampMs - nowMs) / HOUR_MS, remainingPercent, gapBefore,
+        ...(pool ? { capacityPercent: latest.size * 100, addedCapacity } : {}),
+        timestampMs, timeHours: (timestampMs - nowMs) / HOUR_MS, remainingPercent, gapBefore: disconnected,
         drainRatePerHour: prev && !gapBefore ? Math.max(0, prev.remainingPercent - remainingPercent) / elapsed : 0,
       });
     };
@@ -625,12 +612,13 @@ export function buildProviderPoolForecast(
     t = nextT;
   }
 
-  const accountTraces: AccountForecastTrace[] = simStates.map((s) => ({
-    accountId: s.account.id,
-    alias: s.account.alias,
-    maskedLabel: s.account.maskedLabel,
-    pastCurve: pastTracesByAccount.get(s.account.id) ?? [],
-    futureCurve: s.trace,
+  const futureById = new Map(simStates.map(state => [state.account.id, state.trace]));
+  const accountTraces: AccountForecastTrace[] = accounts.map(account => ({
+    accountId: account.id,
+    alias: account.alias,
+    maskedLabel: account.maskedLabel,
+    pastCurve: pastTracesByAccount.get(account.id) ?? [],
+    futureCurve: futureById.get(account.id) ?? [],
   }));
 
   return {

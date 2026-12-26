@@ -302,11 +302,32 @@ describe('immutable pooled history', () => {
   const pool = (accounts: ForecastAccount[], nowMs = BASE_NOW_MS) =>
     buildProviderPoolForecast({ provider: 'codex', accounts, nowMs, routingPolicy: 'soonest-reset-first' });
 
-  it('leaves the pool blank when only one of two accounts has observations', () => {
+  it('shows the original account before the relay has observations', () => {
     const accounts = makeCodexAccounts();
     accounts[1]!.historyPoints = [];
-    expect(pool(accounts).pastCurve).toEqual([]);
-    expect(pool(accounts).historySource).toBe('unavailable');
+    const before = pool(accounts);
+    expect(before.pastCurve.map(p => [p.remainingPercent, p.capacityPercent])).toEqual([
+      [58, 100], [49, 100], [40, 100],
+    ]);
+    const joined = BASE_NOW_MS - 3 * HOUR_MS;
+    accounts[1]!.historyPoints = [{ timestampMs: joined, remainingPercent: 98 }];
+    const after = pool(accounts);
+    expect(after.pastCurve.slice(0, 2)).toEqual(before.pastCurve.slice(0, 2));
+    expect(after.pastCurve[2]).toMatchObject({
+      timestampMs: joined, capacityPercent: 200, remainingPercent: 147, addedCapacity: 100,
+      drainRatePerHour: 0,
+    });
+    expect(after.accountTraces[1]!.pastCurve[0]!.timestampMs).toBe(joined);
+    expect(after.poolCapacityPercent).toBe(200);
+  });
+
+  it('does not erase readings when an account is later disabled', () => {
+    const accounts = makeCodexAccounts();
+    accounts[1]!.disabled = true;
+    const forecast = pool(accounts);
+    expect(forecast.pastCurve[0]).toMatchObject({ remainingPercent: 144, capacityPercent: 200 });
+    expect(forecast.poolCapacityPercent).toBe(100);
+    expect(forecast.currentPoolRemainingPercent).toBe(40);
   });
 
   it('keeps the same past total after a refresh, a depletion and a later sample', () => {
@@ -320,11 +341,11 @@ describe('immutable pooled history', () => {
     expect(after?.remainingPercent).toBe(before?.remainingPercent);
   });
 
-  it('breaks the line at a reset until a new reading arrives', () => {
+  it('keeps only fresh readings across a reset without announcing another join', () => {
     const accounts = makeCodexAccounts();
     accounts[1]!.historyPoints![0]!.resetMs = BASE_NOW_MS - 8 * HOUR_MS;
-    expect(pool(accounts).pastCurve.map(p => [p.timestampMs, p.gapBefore])).toEqual([
-      [BASE_NOW_MS - 12 * HOUR_MS, true], [BASE_NOW_MS, true],
+    expect(pool(accounts).pastCurve.map(p => [p.remainingPercent, p.capacityPercent, p.gapBefore, p.addedCapacity])).toEqual([
+      [144, 200, true, 0], [49, 100, true, 0], [120, 200, false, 0],
     ]);
   });
 });
