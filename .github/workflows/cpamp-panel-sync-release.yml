@@ -124,7 +124,16 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install, type-check, test, and build single-file management.html
+      - name: Setup Go
+        if: steps.resolve.outputs.already_released == 'false'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: apps/manager-server/go.mod
+          cache-dependency-path: apps/manager-server/go.sum
+
+      - name: Test and build matching panel and manager
+        env:
+          PANEL_TAG: ${{ steps.resolve.outputs.panel_tag }}
         if: steps.resolve.outputs.already_released == 'false'
         run: |
           npm ci
@@ -133,7 +142,15 @@ jobs:
           npm --workspace apps/web run build
           mkdir -p dist-panel
           cp apps/web/dist/index.html dist-panel/management.html
-          (cd dist-panel && sha256sum management.html > checksums.txt)
+          (
+            cd apps/manager-server
+            go test ./internal/http/controller/monitoring ./internal/store
+            info=github.com/seakee/cpa-manager-plus/apps/manager-server/internal/buildinfo
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+              -ldflags="-s -w -X $info.Version=$PANEL_TAG -X $info.SourceCommit=$(git rev-parse HEAD)" \
+              -o ../../dist-panel/cpamp-linux-amd64 ./cmd/cpa-manager-plus
+          )
+          (cd dist-panel && sha256sum management.html cpamp-linux-amd64 > checksums.txt)
           ls -lh dist-panel/management.html
           cat dist-panel/checksums.txt
 
@@ -148,14 +165,14 @@ jobs:
           git tag -f "${PANEL_TAG}" HEAD
           git push origin "refs/tags/${PANEL_TAG}" --force
 
-          NOTES=$(printf "Custom OLED + Quota Forecast + Hub One-Click Update panel based on [%s %s](https://github.com/%s/releases/tag/%s).\n\nDeploy to official CPAMP via \`PANEL_PATH=/path/to/management.html\` (zero Go rebuild required).\n" \
+          NOTES=$(printf "Custom OLED + Quota Forecast + Hub One-Click Update panel based on [%s %s](https://github.com/%s/releases/tag/%s).\n\nInstall both management.html and cpamp-linux-amd64 for persistent weekly quota history.\n" \
             "$UPSTREAM_REPO" "$UPSTREAM_TAG" "$UPSTREAM_REPO" "$UPSTREAM_TAG")
 
           if gh release view "${PANEL_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${PANEL_TAG}" dist-panel/management.html dist-panel/checksums.txt --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release upload "${PANEL_TAG}" dist-panel/management.html dist-panel/cpamp-linux-amd64 dist-panel/checksums.txt --repo "${GITHUB_REPOSITORY}" --clobber
             gh release edit "${PANEL_TAG}" --repo "${GITHUB_REPOSITORY}" --latest=false --notes "$NOTES"
           else
-            gh release create "${PANEL_TAG}" dist-panel/management.html dist-panel/checksums.txt \
+            gh release create "${PANEL_TAG}" dist-panel/management.html dist-panel/cpamp-linux-amd64 dist-panel/checksums.txt \
               --repo "${GITHUB_REPOSITORY}" \
               --latest=false \
               --title "${PANEL_TAG} (CPAMP ${UPSTREAM_TAG})" \
