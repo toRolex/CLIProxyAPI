@@ -68,6 +68,67 @@
   border-color: var(--app-border-strong);
 }
 
+.routingSelect {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--app-border-strong);
+  background: var(--surface-subtle);
+  color: var(--app-text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--surface-subtle-hover);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.affinityToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: var(--surface-subtle);
+  color: var(--app-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--surface-subtle-hover);
+    color: var(--app-text-primary);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.affinityToggleActive {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.34);
+  background: rgba(74, 222, 128, 0.1);
+
+  &:hover:not(:disabled) {
+    color: #86efac;
+    background: rgba(74, 222, 128, 0.16);
+  }
+}
+
 .headerActions {
   display: flex;
   flex-wrap: wrap;
@@ -594,6 +655,49 @@
   color: #f87171;
   border-color: rgba(248, 113, 113, 0.3);
   background: rgba(248, 113, 113, 0.1);
+}
+
+.miniTagPriority {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.36);
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.priorityActionBtn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--app-border-strong);
+  background: transparent;
+  color: var(--app-text-regular);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--surface-subtle-hover);
+    color: var(--app-text-primary);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.priorityActionBtnActive {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.36);
+  background: rgba(251, 191, 36, 0.08);
+
+  &:hover:not(:disabled) {
+    color: #fde68a;
+    background: rgba(251, 191, 36, 0.16);
+  }
 }
 
 .quotaBarCell {

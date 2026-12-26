@@ -26,7 +26,7 @@ const makeCodexAccounts = (): ForecastAccount[] => [
     transport: 'oauth',
     websockets: true,
     sessionAffinity: true,
-    priority: 10,
+    priority: 0,
     weight: 1,
     disabled: false,
     remaining7d: 40,
@@ -56,7 +56,7 @@ const makeCodexAccounts = (): ForecastAccount[] => [
     transport: 'api-key-relay',
     websockets: true,
     sessionAffinity: true,
-    priority: 5,
+    priority: 0,
     weight: 1,
     disabled: false,
     remaining7d: 80,
@@ -161,6 +161,41 @@ describe('forecastEngine', () => {
     expect(forecast.firstEmptyAccount?.emptyAtHours).toBeCloseTo(5, 4);
     expect(forecast.poolEmptyAtHours).toBeCloseTo(15, 4);
     expect(forecast.poolEmptyAtMs).toBe(BASE_NOW_MS + 15 * HOUR_MS);
+  });
+
+  it('restricts drain allocation to the highest priority tier before applying routing strategy', () => {
+    const accounts = makeCodexAccounts();
+    // Pin the later-resetting account (+72h, 80% remaining) to P10 while leaving +24h account at P0.
+    accounts[0]!.priority = 0;
+    accounts[1]!.priority = 10;
+
+    const srfForecast = buildProviderPoolForecast({
+      provider: 'codex',
+      accounts,
+      nowMs: BASE_NOW_MS,
+      routingPolicy: 'soonest-reset-first',
+      usageMultiplier: 1.0, // 2.0%/h combined burn
+      pastDays: 7,
+      futureDays: 10,
+    });
+
+    // Kid (80% remaining, P10) drains exclusively at 2.0%/h -> empties at +40h before Titan (P0) drains.
+    expect(srfForecast.firstEmptyAccount?.accountId).toBe('apikey:codex:codex-kid');
+    expect(srfForecast.firstEmptyAccount?.emptyAtHours).toBeCloseTo(40, 4);
+
+    const rrForecast = buildProviderPoolForecast({
+      provider: 'codex',
+      accounts,
+      nowMs: BASE_NOW_MS,
+      routingPolicy: 'round-robin',
+      usageMultiplier: 1.0,
+      pastDays: 7,
+      futureDays: 10,
+    });
+
+    // Under round-robin, only the top priority tier (Kid) drains until it empties at +40h.
+    expect(rrForecast.firstEmptyAccount?.accountId).toBe('apikey:codex:codex-kid');
+    expect(rrForecast.firstEmptyAccount?.emptyAtHours).toBeCloseTo(40, 4);
   });
 
   it('masks emails and long credentials safely by default', () => {

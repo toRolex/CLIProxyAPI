@@ -1,3 +1,5 @@
+import type { AuthFileItem, GeminiKeyConfig, ProviderKeyConfig } from '@/types';
+
 export type ForecastProviderKey =
   | 'claude'
   | 'codex'
@@ -76,6 +78,14 @@ export interface ObservedQuotaPoint {
   remainingPercent: number;
 }
 
+export type PriorityMutationTarget =
+  | { kind: 'oauth'; authFile: AuthFileItem }
+  | {
+      kind: 'provider-key';
+      provider: 'codex' | 'claude' | 'gemini' | 'xai';
+      original: ProviderKeyConfig | GeminiKeyConfig;
+    };
+
 export interface ForecastAccount {
   id: string;
   alias: string;
@@ -88,6 +98,7 @@ export interface ForecastAccount {
   priority: number;
   weight: number;
   disabled: boolean;
+  priorityTarget?: PriorityMutationTarget;
   remaining7d: number;
   used7d: number;
   remaining5h: number | null;
@@ -334,12 +345,15 @@ const allocateDrainRates = (
   const available = states.filter((s) => s.remaining > EPS);
   if (available.length === 0) return rates;
 
+  // Match CPA highestPriorityAuths semantics: always restrict to the top priority tier first.
+  const maxPriority = Math.max(...available.map((s) => s.priority));
+  const topTier = available.filter((s) => s.priority === maxPriority);
+
   if (routingPolicy === 'soonest-reset-first') {
-    const sorted = [...available].sort((a, b) => {
+    const sorted = [...topTier].sort((a, b) => {
       const aReset = a.nextResetHours ?? Number.POSITIVE_INFINITY;
       const bReset = b.nextResetHours ?? Number.POSITIVE_INFINITY;
       if (Math.abs(aReset - bReset) > EPS) return aReset - bReset;
-      if (a.priority !== b.priority) return b.priority - a.priority;
       if (Math.abs(a.remaining - b.remaining) > EPS) return a.remaining - b.remaining;
       return a.account.id.localeCompare(b.account.id);
     });
@@ -348,8 +362,7 @@ const allocateDrainRates = (
   }
 
   if (routingPolicy === 'fill-first') {
-    const sorted = [...available].sort((a, b) => {
-      if (a.priority !== b.priority) return b.priority - a.priority;
+    const sorted = [...topTier].sort((a, b) => {
       if (Math.abs(a.remaining - b.remaining) > EPS) return a.remaining - b.remaining;
       return a.account.id.localeCompare(b.account.id);
     });
@@ -358,15 +371,15 @@ const allocateDrainRates = (
   }
 
   if (routingPolicy === 'weighted-round-robin') {
-    const totalWeight = available.reduce((sum, s) => sum + Math.max(1, s.weight), 0);
-    for (const s of available) {
+    const totalWeight = topTier.reduce((sum, s) => sum + Math.max(1, s.weight), 0);
+    for (const s of topTier) {
       rates.set(s.account.id, (poolBurnRatePerHour * Math.max(1, s.weight)) / totalWeight);
     }
     return rates;
   }
 
-  const share = poolBurnRatePerHour / available.length;
-  for (const s of available) {
+  const share = poolBurnRatePerHour / topTier.length;
+  for (const s of topTier) {
     rates.set(s.account.id, share);
   }
   return rates;

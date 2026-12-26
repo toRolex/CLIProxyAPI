@@ -12,8 +12,10 @@ import {
   getProviderLabel,
   resolveAccountBurnRate,
   type BurnWindowHours,
+  type ForecastAccount,
   type ForecastProviderKey,
   type ProviderPoolForecast,
+  type RoutingPolicy,
 } from './forecastEngine';
 import {
   getCachedQuotaDataset,
@@ -21,6 +23,15 @@ import {
   loadLiveQuotaDataset,
   type LiveQuotaDataset,
 } from './quotaDataLoader';
+import {
+  ROUTING_STRATEGIES,
+  applyAccountPriority,
+  applyRoutingStrategy,
+  applySessionAffinity,
+  isExclusivePrimaryAccount,
+  planPrioritizeMutations,
+  type RoutingControlState,
+} from './routingControls';
 import { SawtoothSvgChart, type ForecastChartMode } from './SawtoothSvgChart';
 import styles from './QuotaForecastPage.module.scss';
 
@@ -127,6 +138,8 @@ export function QuotaForecastPage() {
   const [loading, setLoading] = useState(!initialCached);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [routingControl, setRoutingControl] = useState<RoutingControlState>({ phase: 'idle' });
+  const [routingError, setRoutingError] = useState<string | null>(null);
 
   const [selectedProvider, setSelectedProvider] = useState<ForecastProviderKey | 'all'>(
     persistedUiState.selectedProvider
@@ -236,6 +249,138 @@ export function QuotaForecastPage() {
 
   useHeaderRefresh(useCallback(() => fetchDataset(true), [fetchDataset]));
 
+  const handleRoutingStrategyChange = useCallback(
+    async (nextStrategy: RoutingPolicy) => {
+      if (!dataset || routingControl.phase !== 'idle' || nextStrategy === dataset.routing.routingPolicy) {
+        return;
+      }
+      setRoutingControl({ phase: 'updating-strategy' });
+      setRoutingError(null);
+      try {
+        await applyRoutingStrategy(nextStrategy);
+        if (mountedRef.current) {
+          setDataset((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  routing: {
+                    ...prev.routing,
+                    routingPolicy: nextStrategy,
+                    strategyLabel: nextStrategy,
+                  },
+                }
+              : prev
+          );
+          void fetchDataset(false);
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setRoutingError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setRoutingControl({ phase: 'idle' });
+        }
+      }
+    },
+    [dataset, fetchDataset, routingControl.phase]
+  );
+
+  const handleToggleSessionAffinity = useCallback(async () => {
+    if (!dataset || routingControl.phase !== 'idle') return;
+    const nextEnabled = !dataset.routing.sessionAffinity;
+    setRoutingControl({ phase: 'updating-affinity' });
+    setRoutingError(null);
+    try {
+      await applySessionAffinity(nextEnabled);
+      if (mountedRef.current) {
+        setDataset((prev) =>
+          prev
+            ? {
+                ...prev,
+                routing: {
+                  ...prev.routing,
+                  sessionAffinity: nextEnabled,
+                },
+                accounts: prev.accounts.map((acc) => ({
+                  ...acc,
+                  sessionAffinity: nextEnabled,
+                })),
+              }
+            : prev
+        );
+        void fetchDataset(false);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setRoutingError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRoutingControl({ phase: 'idle' });
+      }
+    }
+  }, [dataset, fetchDataset, routingControl.phase]);
+
+  const handlePrioritizeAccount = useCallback(
+    async (poolAccounts: readonly ForecastAccount[], account: ForecastAccount) => {
+      if (!dataset || routingControl.phase !== 'idle') return;
+      const mutations = planPrioritizeMutations(poolAccounts, account.id);
+      if (mutations.length === 0) return;
+
+      setRoutingControl({ phase: 'updating-priority', accountId: account.id });
+      setRoutingError(null);
+      const applied = new Map<string, number>();
+
+        const applyPriorityMap = (prev: LiveQuotaDataset | null): LiveQuotaDataset | null =>
+          prev
+            ? {
+                ...prev,
+                accounts: prev.accounts.map((acc) => {
+                  const nextPriority = applied.get(acc.id);
+                  if (nextPriority === undefined) return acc;
+                  const nextTarget =
+                    acc.priorityTarget?.kind === 'provider-key'
+                      ? {
+                          ...acc.priorityTarget,
+                          original: { ...acc.priorityTarget.original, priority: nextPriority },
+                        }
+                      : acc.priorityTarget;
+                  return {
+                    ...acc,
+                    priority: nextPriority,
+                    ...(nextTarget ? { priorityTarget: nextTarget } : {}),
+                  };
+                }),
+              }
+            : prev;
+
+        try {
+          for (const mutation of mutations) {
+            if (!mutation.account.priorityTarget) continue;
+            await applyAccountPriority(mutation.account.priorityTarget, mutation.nextPriority);
+            applied.set(mutation.account.id, mutation.nextPriority);
+          }
+          if (mountedRef.current) {
+            setDataset(applyPriorityMap);
+            void fetchDataset(false);
+          }
+        } catch (err) {
+          if (mountedRef.current) {
+            if (applied.size > 0) {
+              setDataset(applyPriorityMap);
+            }
+            setRoutingError(err instanceof Error ? err.message : String(err));
+          }
+        } finally {
+        if (mountedRef.current) {
+          setRoutingControl({ phase: 'idle' });
+        }
+      }
+    },
+    [dataset, fetchDataset, routingControl.phase]
+  );
+
   const forecasts = useMemo<ProviderPoolForecast[]>(() => {
     if (!dataset) return [];
     return buildAllProviderForecasts(dataset.accounts, {
@@ -308,14 +453,44 @@ export function QuotaForecastPage() {
             </h1>
             {dataset && (
               <div className={styles.routingBadges}>
-                <span className={`${styles.metaBadge} ${styles.metaBadgeAccent}`}>
-                  {dataset.routing.strategyLabel}
-                </span>
-                {dataset.routing.sessionAffinity && (
-                  <span className={styles.metaBadge}>
-                    {t('quota_forecast.session_affinity', { defaultValue: 'Session Affinity' })}
-                  </span>
-                )}
+                <select
+                  aria-label={t('quota_forecast.routing_strategy', {
+                    defaultValue: 'Routing strategy',
+                  })}
+                  className={styles.routingSelect}
+                  value={dataset.routing.routingPolicy}
+                  disabled={routingControl.phase !== 'idle'}
+                  onChange={(e) =>
+                    void handleRoutingStrategyChange(e.target.value as RoutingPolicy)
+                  }
+                >
+                  {ROUTING_STRATEGIES.map((strategy) => (
+                    <option key={strategy} value={strategy}>
+                      {t(`quota_forecast.strategy_${strategy.replace(/-/g, '_')}`, {
+                        defaultValue: strategy,
+                      })}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className={`${styles.affinityToggle} ${
+                    dataset.routing.sessionAffinity ? styles.affinityToggleActive : ''
+                  }`}
+                  disabled={routingControl.phase !== 'idle'}
+                  aria-pressed={dataset.routing.sessionAffinity}
+                  onClick={() => void handleToggleSessionAffinity()}
+                >
+                  {routingControl.phase === 'updating-affinity'
+                    ? t('quota_forecast.updating', { defaultValue: 'Updating...' })
+                    : dataset.routing.sessionAffinity
+                      ? t('quota_forecast.session_affinity_on', {
+                          defaultValue: 'Session Affinity · On',
+                        })
+                      : t('quota_forecast.session_affinity_off', {
+                          defaultValue: 'Session Affinity · Off',
+                        })}
+                </button>
                 {dataset.routing.websocketsEnabledCount > 0 && (
                   <span className={styles.metaBadge}>
                     WS 101 · {dataset.routing.websocketsEnabledCount}/{dataset.routing.totalAccountCount}
@@ -496,6 +671,7 @@ export function QuotaForecastPage() {
       )}
 
       {error && <div className={styles.warningBanner}>{error}</div>}
+      {routingError && <div className={styles.warningBanner}>{routingError}</div>}
 
       {/* Content */}
       {loading && !dataset ? (
@@ -698,7 +874,48 @@ export function QuotaForecastPage() {
                                     WS 101
                                   </span>
                                 )}
-                                <span className={styles.miniTag}>P{acc.priority}</span>
+                                <span
+                                  className={`${styles.miniTag} ${
+                                    acc.priority > 0 ? styles.miniTagPriority : ''
+                                  }`}
+                                >
+                                  {acc.priority > 0
+                                    ? t('quota_forecast.priority_pinned', {
+                                        defaultValue: 'Primary · P{{priority}}',
+                                        priority: acc.priority,
+                                      })
+                                    : `P${acc.priority}`}
+                                </span>
+                                {acc.priorityTarget && !acc.disabled && pool.accounts.length > 1 && (() => {
+                                  const isPrimary = isExclusivePrimaryAccount(pool.accounts, acc);
+                                  const isUpdatingThis =
+                                    routingControl.phase === 'updating-priority' &&
+                                    routingControl.accountId === acc.id;
+                                  return (
+                                    <button
+                                      type="button"
+                                      className={`${styles.priorityActionBtn} ${
+                                        isPrimary ? styles.priorityActionBtnActive : ''
+                                      }`}
+                                      disabled={routingControl.phase !== 'idle'}
+                                      onClick={() =>
+                                        void handlePrioritizeAccount(pool.accounts, acc)
+                                      }
+                                    >
+                                      {isUpdatingThis
+                                        ? t('quota_forecast.updating', {
+                                            defaultValue: 'Updating...',
+                                          })
+                                        : isPrimary
+                                          ? t('quota_forecast.reset_priority', {
+                                              defaultValue: 'Reset priority',
+                                            })
+                                          : t('quota_forecast.use_first', {
+                                              defaultValue: 'Use first',
+                                            })}
+                                    </button>
+                                  );
+                                })()}
                                 {acc.disabled && (
                                   <span className={`${styles.miniTag} ${styles.miniTagDisabled}`}>
                                     {t('common.disabled', { defaultValue: 'Disabled' })}

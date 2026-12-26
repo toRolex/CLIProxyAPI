@@ -18,6 +18,7 @@ import type {
   ClaudeQuotaWindow,
   CodexQuotaWindow,
   Config,
+  GeminiKeyConfig,
   ProviderKeyConfig,
 } from '@/types';
 import {
@@ -34,6 +35,7 @@ import {
   type ForecastAccount,
   type ForecastProviderKey,
   type ObservedQuotaPoint,
+  type PriorityMutationTarget,
   type RoutingPolicy,
 } from './forecastEngine';
 
@@ -83,12 +85,20 @@ const hydrateFromSessionStorage = (cacheKey: string): LiveQuotaDataset | null =>
   }
 };
 
+export const stripSensitiveFieldsForSessionCache = (
+  dataset: LiveQuotaDataset
+): LiveQuotaDataset => ({
+  ...dataset,
+  accounts: dataset.accounts.map(({ priorityTarget: _omitted, ...safeAccount }) => safeAccount),
+});
+
 const persistToSessionStorage = (cacheKey: string, dataset: LiveQuotaDataset): void => {
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
+    const safeDataset = stripSensitiveFieldsForSessionCache(dataset);
     window.sessionStorage.setItem(
       SESSION_CACHE_KEY,
-      JSON.stringify({ cacheKey, dataset })
+      JSON.stringify({ cacheKey, dataset: safeDataset })
     );
   } catch {
     // Ignore storage quota or private-mode failures.
@@ -860,6 +870,7 @@ interface RawAccountSeed {
   disabled: boolean;
   authIndex: string;
   authFile?: AuthFileItem;
+  priorityTarget?: PriorityMutationTarget;
   matchTokens: Set<string>;
   quotaTarget: AccountQuotaSnapshotQueryAccount;
   lastErrorSummary: string | null;
@@ -910,6 +921,7 @@ const buildSeedFromAuthFile = (file: AuthFileItem): RawAccountSeed => {
     disabled: file.disabled === true,
     authIndex,
     authFile: file,
+    priorityTarget: { kind: 'oauth', authFile: file },
     matchTokens: tokens,
     quotaTarget: {
       row_key: id,
@@ -928,8 +940,8 @@ const buildSeedFromAuthFile = (file: AuthFileItem): RawAccountSeed => {
 };
 
 const buildSeedFromProviderKey = (
-  provider: ForecastProviderKey,
-  cfg: ProviderKeyConfig,
+  provider: 'codex' | 'claude' | 'gemini' | 'xai',
+  cfg: ProviderKeyConfig | GeminiKeyConfig,
   index: number
 ): RawAccountSeed => {
   const authIndex = String(cfg.authIndex ?? '').trim();
@@ -974,11 +986,12 @@ const buildSeedFromProviderKey = (
     provider,
     originNode,
     transport: isRelay ? 'api-key-relay' : 'api-key',
-    websockets: cfg.websockets === true,
+    websockets: 'websockets' in cfg && cfg.websockets === true,
     priority: cfg.priority ?? 0,
     weight: cfg.weight ?? 1,
     disabled: false,
     authIndex,
+    priorityTarget: { kind: 'provider-key', provider, original: cfg },
     matchTokens: tokens,
     quotaTarget: {
       row_key: id,
@@ -1101,10 +1114,10 @@ export async function loadLiveQuotaDataset(params: {
       claudeKeysResult.status === 'fulfilled'
         ? claudeKeysResult.value
         : (config?.claudeApiKeys ?? []);
-    const geminiKeys: ProviderKeyConfig[] =
+    const geminiKeys: GeminiKeyConfig[] =
       geminiKeysResult.status === 'fulfilled'
-        ? (geminiKeysResult.value as ProviderKeyConfig[])
-        : ((config?.geminiApiKeys as ProviderKeyConfig[] | undefined) ?? []);
+        ? geminiKeysResult.value
+        : (config?.geminiApiKeys ?? []);
     const xaiKeys: ProviderKeyConfig[] =
       xaiKeysResult.status === 'fulfilled'
         ? xaiKeysResult.value
@@ -1558,6 +1571,7 @@ export async function loadLiveQuotaDataset(params: {
       priority: seed.priority,
       weight: seed.weight,
       disabled: seed.disabled,
+      ...(seed.priorityTarget ? { priorityTarget: seed.priorityTarget } : {}),
       remaining7d,
       used7d,
       remaining5h,
