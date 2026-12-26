@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import {
   accountQuotaSnapshotApi,
   authFilesApi,
@@ -11,8 +12,20 @@ import {
   type MonitoringAnalyticsCredentialTimelinePoint,
   type UsageHeaderSnapshot,
 } from '@/services/api';
-import { useConfigStore } from '@/stores';
-import type { AuthFileItem, Config, ProviderKeyConfig } from '@/types';
+import { useConfigStore, useQuotaStore } from '@/stores';
+import type {
+  AuthFileItem,
+  ClaudeQuotaWindow,
+  CodexQuotaWindow,
+  Config,
+  ProviderKeyConfig,
+} from '@/types';
+import {
+  buildQuotaCredentialIdentity,
+  getCredentialScopedQuotaState,
+  getQuotaCredentialStoreKey,
+} from '@/utils/quota/credentialScope';
+import { fetchClaudeQuota, fetchCodexQuotaSummary } from '@/utils/quota/providerRequests';
 import {
   clampPercent,
   maskAccountLabel,
@@ -28,8 +41,9 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 const CACHE_FRESH_MS = 60_000;
+const LIVE_QUOTA_TTL_MS = 5 * 60_000;
 const FULL_HISTORY_TTL_MS = 15 * 60_000;
-const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v2';
+const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v3';
 
 interface QuotaForecastCacheEntry {
   cacheKey: string;
@@ -649,6 +663,190 @@ const downsampleObservedHistory = (points: ObservedQuotaPoint[]): ObservedQuotaP
   return compact;
 };
 
+export interface LiveQuotaWindowSnapshot {
+  remaining7d: number | null;
+  resetsAtMs: number | null;
+  remaining5h: number | null;
+  planType: string | null;
+  observedAtMs: number;
+}
+
+type StoreQuotaWindowLike = Pick<
+  CodexQuotaWindow | ClaudeQuotaWindow,
+  'id' | 'label' | 'labelKey' | 'usedPercent' | 'resetAtMs' | 'limitWindowSeconds'
+>;
+
+export const extractLiveQuotaFromStoreWindows = (
+  windows: readonly StoreQuotaWindowLike[] | undefined,
+  observedAtMs: number,
+  planType?: string | null
+): LiveQuotaWindowSnapshot | null => {
+  if (!windows || windows.length === 0) return null;
+  const valid = windows.filter(
+    (w): w is StoreQuotaWindowLike & { usedPercent: number } =>
+      typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)
+  );
+  if (valid.length === 0) return null;
+
+  const isWeeklyWindow = (w: StoreQuotaWindowLike): boolean => {
+    const dur = w.limitWindowSeconds ?? 0;
+    if (dur >= 5 * 86400) return true;
+    const tag = `${w.id} ${w.labelKey ?? ''} ${w.label}`.toLowerCase();
+    return tag.includes('week') || tag.includes('7d') || tag.includes('secondary');
+  };
+
+  const isFiveHourWindow = (w: StoreQuotaWindowLike): boolean => {
+    const dur = w.limitWindowSeconds ?? 0;
+    if (dur >= 5 * 86400) return false;
+    const tag = `${w.id} ${w.labelKey ?? ''} ${w.label}`.toLowerCase();
+    if (tag.includes('week') || tag.includes('7d')) return false;
+    return (dur > 0 && dur <= 6 * 3600) || tag.includes('5h') || tag.includes('five_hour');
+  };
+
+  const weekly =
+    valid.find(isWeeklyWindow) ??
+    [...valid].sort((a, b) => (b.limitWindowSeconds ?? 0) - (a.limitWindowSeconds ?? 0))[0];
+
+  const fiveHour = valid.find((w) => w !== weekly && isFiveHourWindow(w));
+
+  return {
+    remaining7d: weekly ? clampPercent(100 - weekly.usedPercent) : null,
+    resetsAtMs:
+      typeof weekly?.resetAtMs === 'number' && Number.isFinite(weekly.resetAtMs) && weekly.resetAtMs > 0
+        ? weekly.resetAtMs
+        : null,
+    remaining5h: fiveHour ? clampPercent(100 - fiveHour.usedPercent) : null,
+    planType: planType ?? null,
+    observedAtMs,
+  };
+};
+
+export interface QuotaResolutionInput {
+  snapshot?: {
+    remaining7d: number | null;
+    resetsAtMs: number | null;
+    cycleStartMs: number | null;
+    remaining5h: number | null;
+    planType: string | null;
+    observedAtMs: number;
+    stale?: boolean;
+  } | null;
+  header?: {
+    remaining7d: number | null;
+    resetsAtMs: number | null;
+    remaining5h: number | null;
+    planType: string | null;
+    observedAtMs: number;
+  } | null;
+  fallback?: {
+    remaining7d: number | null;
+    resetsAtMs: number | null;
+    planType: string | null;
+  } | null;
+  live?: LiveQuotaWindowSnapshot | null;
+}
+
+export interface QuotaResolutionResult {
+  remaining7d: number;
+  used7d: number;
+  resetsAtMs: number | null;
+  cycleStartMs: number | null;
+  remaining5h: number | null;
+  planType: string | null;
+  usedLiveOverride: boolean;
+}
+
+export const resolveEffectiveQuotaState = (input: QuotaResolutionInput): QuotaResolutionResult => {
+  const { snapshot, header, fallback, live } = input;
+
+  let remaining7d = 100;
+  let used7d = 0;
+  let hasResolvedRemaining = false;
+  let resetsAtMs: number | null = null;
+  let cycleStartMs: number | null = null;
+  let remaining5h: number | null = null;
+  let planType: string | null = null;
+  let passiveObservedAtMs = 0;
+
+  if (snapshot) {
+    if (snapshot.remaining7d !== null) {
+      remaining7d = clampPercent(snapshot.remaining7d);
+      used7d = clampPercent(100 - remaining7d);
+      hasResolvedRemaining = true;
+      passiveObservedAtMs = Math.max(passiveObservedAtMs, snapshot.stale ? 0 : snapshot.observedAtMs);
+    }
+    if (snapshot.resetsAtMs !== null) resetsAtMs = snapshot.resetsAtMs;
+    if (snapshot.cycleStartMs !== null) cycleStartMs = snapshot.cycleStartMs;
+    if (snapshot.remaining5h !== null) remaining5h = snapshot.remaining5h;
+    if (snapshot.planType) planType = snapshot.planType;
+  }
+
+  if (header) {
+    const headerIsNewer = header.observedAtMs > passiveObservedAtMs;
+    if ((!hasResolvedRemaining || headerIsNewer) && header.remaining7d !== null) {
+      remaining7d = clampPercent(header.remaining7d);
+      used7d = clampPercent(100 - remaining7d);
+      hasResolvedRemaining = true;
+      passiveObservedAtMs = Math.max(passiveObservedAtMs, header.observedAtMs);
+      if (header.resetsAtMs !== null) {
+        resetsAtMs = header.resetsAtMs;
+        cycleStartMs = null;
+      }
+    } else if (resetsAtMs === null && header.resetsAtMs !== null) {
+      resetsAtMs = header.resetsAtMs;
+    }
+    if (remaining5h === null && header.remaining5h !== null) {
+      remaining5h = header.remaining5h;
+    }
+    if (!planType && header.planType) {
+      planType = header.planType;
+    }
+  }
+
+  if (!hasResolvedRemaining && fallback && fallback.remaining7d !== null) {
+    remaining7d = clampPercent(fallback.remaining7d);
+    used7d = clampPercent(100 - remaining7d);
+    hasResolvedRemaining = true;
+  }
+  if (resetsAtMs === null && fallback && fallback.resetsAtMs !== null) {
+    resetsAtMs = fallback.resetsAtMs;
+  }
+  if (!planType && fallback?.planType) {
+    planType = fallback.planType;
+  }
+
+  let usedLiveOverride = false;
+  if (live && live.remaining7d !== null && (!hasResolvedRemaining || live.observedAtMs >= passiveObservedAtMs)) {
+    remaining7d = clampPercent(live.remaining7d);
+    used7d = clampPercent(100 - remaining7d);
+    if (live.resetsAtMs !== null) {
+      resetsAtMs = live.resetsAtMs;
+      cycleStartMs = live.resetsAtMs - WEEK_MS;
+    }
+    if (live.remaining5h !== null) {
+      remaining5h = live.remaining5h;
+    }
+    if (live.planType) {
+      planType = live.planType;
+    }
+    usedLiveOverride = true;
+  }
+
+  if (cycleStartMs === null && resetsAtMs !== null) {
+    cycleStartMs = resetsAtMs - WEEK_MS;
+  }
+
+  return {
+    remaining7d,
+    used7d,
+    resetsAtMs,
+    cycleStartMs,
+    remaining5h,
+    planType,
+    usedLiveOverride,
+  };
+};
+
 interface RawAccountSeed {
   id: string;
   alias: string;
@@ -661,6 +859,7 @@ interface RawAccountSeed {
   weight: number;
   disabled: boolean;
   authIndex: string;
+  authFile?: AuthFileItem;
   matchTokens: Set<string>;
   quotaTarget: AccountQuotaSnapshotQueryAccount;
   lastErrorSummary: string | null;
@@ -710,6 +909,7 @@ const buildSeedFromAuthFile = (file: AuthFileItem): RawAccountSeed => {
     weight,
     disabled: file.disabled === true,
     authIndex,
+    authFile: file,
     matchTokens: tokens,
     quotaTarget: {
       row_key: id,
@@ -821,6 +1021,8 @@ export async function loadLiveQuotaDataset(params: {
   managementKey: string | undefined;
   requestMonitoringAvailable: boolean;
   forceRefresh?: boolean;
+  bypassDatasetCache?: boolean;
+  t?: TFunction;
   signal?: AbortSignal;
 }): Promise<LiveQuotaDataset> {
   const {
@@ -828,7 +1030,10 @@ export async function loadLiveQuotaDataset(params: {
     managementKey,
     requestMonitoringAvailable,
     forceRefresh = false,
+    bypassDatasetCache = false,
+    t,
   } = params;
+  const tFn = (t ?? ((key: string) => key)) as TFunction;
   const cacheKey = normalizeCacheKey(managerServiceBase, requestMonitoringAvailable);
 
   if (cacheState.cacheKey !== cacheKey) {
@@ -842,6 +1047,7 @@ export async function loadLiveQuotaDataset(params: {
 
   if (
     !forceRefresh &&
+    !bypassDatasetCache &&
     cacheState.dataset &&
     cacheState.fetchedAtMs > 0 &&
     Date.now() - cacheState.fetchedAtMs < CACHE_FRESH_MS
@@ -849,7 +1055,7 @@ export async function loadLiveQuotaDataset(params: {
     return cacheState.dataset;
   }
 
-  if (!forceRefresh && cacheState.inFlight) {
+  if (!forceRefresh && !bypassDatasetCache && cacheState.inFlight) {
     return cacheState.inFlight;
   }
 
@@ -913,6 +1119,112 @@ export async function loadLiveQuotaDataset(params: {
       ...geminiKeys.map((cfg, idx) => buildSeedFromProviderKey('gemini', cfg, idx)),
       ...xaiKeys.map((cfg, idx) => buildSeedFromProviderKey('xai', cfg, idx)),
     ];
+
+    // Reconcile live OAuth quota (Codex wham/usage & Claude usage) with useQuotaStore so
+    // Quota Forecast always agrees with Credential Management even after upstream resets.
+    const liveQuotaBySeedId = new Map<string, LiveQuotaWindowSnapshot>();
+    const quotaStore = useQuotaStore.getState();
+    const liveFetchTasks: Promise<void>[] = [];
+
+    for (const seed of seeds) {
+      if (seed.transport !== 'oauth' || seed.disabled || !seed.authFile) continue;
+      const file = seed.authFile;
+
+      if (seed.provider === 'codex') {
+        const stored = getCredentialScopedQuotaState(quotaStore.codexQuota, file);
+        const storedAt = stored?.fetchedAtMs ?? stored?.observedAtMs ?? 0;
+        const storedLive =
+          stored &&
+          stored.status === 'success' &&
+          stored.observedFromUsageHeaders !== true &&
+          stored.windows.length > 0
+            ? extractLiveQuotaFromStoreWindows(stored.windows, storedAt || nowMs, stored.planType)
+            : null;
+
+        if (storedLive && !forceRefresh && nowMs - storedAt < LIVE_QUOTA_TTL_MS) {
+          liveQuotaBySeedId.set(seed.id, storedLive);
+          continue;
+        }
+        if (storedLive) {
+          liveQuotaBySeedId.set(seed.id, storedLive);
+        }
+
+        liveFetchTasks.push(
+          fetchCodexQuotaSummary(file, tFn)
+            .then((data) => {
+              const observedAt = data.observedAtMs ?? Date.now();
+              const parsed = extractLiveQuotaFromStoreWindows(data.windows, observedAt, data.planType);
+              if (parsed) {
+                liveQuotaBySeedId.set(seed.id, parsed);
+              }
+              const storeKey = getQuotaCredentialStoreKey(file);
+              const identity = buildQuotaCredentialIdentity(file);
+              useQuotaStore.getState().setCodexQuota((prev) => ({
+                ...prev,
+                [storeKey]: {
+                  ...prev[storeKey],
+                  ...identity,
+                  status: 'success',
+                  windows: data.windows,
+                  planType: data.planType,
+                  quotaInventoryObserved: data.quotaInventoryObserved,
+                  subscriptionActiveUntil: data.subscriptionActiveUntil,
+                  observedFromUsageHeaders: false,
+                  observedAtMs: observedAt,
+                  fetchedAtMs: observedAt,
+                },
+              }));
+            })
+            .catch(() => {
+              // Keep cached store value or fall back to passive telemetry on transient API failure.
+            })
+        );
+      } else if (seed.provider === 'claude') {
+        const stored = getCredentialScopedQuotaState(quotaStore.claudeQuota, file);
+        const storedAt = stored?.fetchedAtMs ?? 0;
+        const storedLive =
+          stored && stored.status === 'success' && stored.windows.length > 0
+            ? extractLiveQuotaFromStoreWindows(stored.windows, storedAt || nowMs, stored.planType)
+            : null;
+
+        if (storedLive && !forceRefresh && nowMs - storedAt < LIVE_QUOTA_TTL_MS) {
+          liveQuotaBySeedId.set(seed.id, storedLive);
+          continue;
+        }
+        if (storedLive) {
+          liveQuotaBySeedId.set(seed.id, storedLive);
+        }
+
+        liveFetchTasks.push(
+          fetchClaudeQuota(file, tFn)
+            .then((data) => {
+              const observedAt = Date.now();
+              const parsed = extractLiveQuotaFromStoreWindows(data.windows, observedAt, data.planType);
+              if (parsed) {
+                liveQuotaBySeedId.set(seed.id, parsed);
+              }
+              const storeKey = getQuotaCredentialStoreKey(file);
+              const identity = buildQuotaCredentialIdentity(file);
+              useQuotaStore.getState().setClaudeQuota((prev) => ({
+                ...prev,
+                [storeKey]: {
+                  ...prev[storeKey],
+                  ...identity,
+                  status: 'success',
+                  windows: data.windows,
+                  quotaInventoryObserved: data.quotaInventoryObserved,
+                  extraUsage: data.extraUsage,
+                  planType: data.planType,
+                  fetchedAtMs: observedAt,
+                },
+              }));
+            })
+            .catch(() => {
+              // Keep cached store value or fall back to passive telemetry on transient API failure.
+            })
+        );
+      }
+    }
 
     // Query CPAMP Usage Service endpoints when available.
     let quotaSnapshotMap = new Map<string, AccountQuotaSnapshotWindow[]>();
@@ -1034,6 +1346,10 @@ export async function loadLiveQuotaDataset(params: {
       historicalQuotaEvents = cacheState.historyEvents;
     }
 
+    if (liveFetchTasks.length > 0) {
+      await Promise.allSettled(liveFetchTasks);
+    }
+
   // Synthesize seeds for any active relay/credential discovered only in monitoring header snapshots
   // (e.g. `m:cpa-...AFTE` when `/codex-api-key` wasn't returned or matched).
   const matchedHeaderIds = new Set<string>();
@@ -1116,7 +1432,7 @@ export async function loadLiveQuotaDataset(params: {
       .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
 
     const rawHistoryPoints: ObservedQuotaPoint[] = [];
-    let latestHeaderInfo: ReturnType<typeof extractRemainingFromHeaderSnapshot> | null = null;
+    let latestHeaderInfo: (ReturnType<typeof extractRemainingFromHeaderSnapshot> & { observedAtMs: number }) | null = null;
     let latestHeaderError: string | null = null;
 
     for (const snap of matchingHeaders) {
@@ -1126,7 +1442,7 @@ export async function loadLiveQuotaDataset(params: {
           timestampMs: snap.timestamp_ms,
           remainingPercent: parsed.remaining7d,
         });
-        latestHeaderInfo = parsed;
+        latestHeaderInfo = { ...parsed, observedAtMs: snap.timestamp_ms };
       }
       if (snap.header_error_code || snap.header_error_kind) {
         latestHeaderError = formatAccountErrorSummary(
@@ -1135,71 +1451,63 @@ export async function loadLiveQuotaDataset(params: {
       }
     }
 
+    const snapshotRemaining7d = weeklyWin
+      ? typeof weeklyWin.remaining_percent === 'number'
+        ? clampPercent(weeklyWin.remaining_percent)
+        : typeof weeklyWin.used_percent === 'number'
+          ? clampPercent(100 - weeklyWin.used_percent)
+          : null
+      : null;
+
+    const snapshotRemaining5h = fiveHourWin
+      ? typeof fiveHourWin.remaining_percent === 'number'
+        ? clampPercent(fiveHourWin.remaining_percent)
+        : typeof fiveHourWin.used_percent === 'number'
+          ? clampPercent(100 - fiveHourWin.used_percent)
+          : null
+      : null;
+
+    const liveQuota = liveQuotaBySeedId.get(seed.id) ?? null;
+
+    const resolvedQuota = resolveEffectiveQuotaState({
+      snapshot: weeklyWin
+        ? {
+            remaining7d: snapshotRemaining7d,
+            resetsAtMs: weeklyWin.cycle_end_ms ?? weeklyWin.current_cycle?.scheduled_end_ms ?? null,
+            cycleStartMs: weeklyWin.cycle_start_ms ?? weeklyWin.current_cycle?.actual_start_ms ?? null,
+            remaining5h: snapshotRemaining5h,
+            planType: weeklyWin.plan_type ?? null,
+            observedAtMs: weeklyWin.observed_at_ms ?? 0,
+            stale: weeklyWin.stale,
+          }
+        : null,
+      header: latestHeaderInfo,
+      fallback: {
+        remaining7d: seed.fallbackRemaining7d,
+        resetsAtMs: seed.fallbackResetsAtMs,
+        planType: seed.fallbackPlanType,
+      },
+      live: liveQuota,
+    });
+
+    const { remaining7d, used7d, resetsAtMs, cycleStartMs, remaining5h, planType, usedLiveOverride } =
+      resolvedQuota;
+
+    if (usedLiveOverride && liveQuota && liveQuota.remaining7d !== null) {
+      rawHistoryPoints.push({
+        timestampMs: Math.max(liveQuota.observedAtMs, nowMs),
+        remainingPercent: remaining7d,
+      });
+    }
+
     const historyPoints = downsampleObservedHistory(rawHistoryPoints);
 
-    let remaining7d = 100;
-    let used7d = 0;
-    let hasResolvedRemaining = false;
-    let resetsAtMs: number | null = null;
-    let cycleStartMs: number | null = null;
-    let remaining5h: number | null = null;
-    let planType: string | null = null;
-
-    if (weeklyWin) {
-      if (typeof weeklyWin.remaining_percent === 'number') {
-        remaining7d = clampPercent(weeklyWin.remaining_percent);
-        used7d = clampPercent(100 - remaining7d);
-        hasResolvedRemaining = true;
-      } else if (typeof weeklyWin.used_percent === 'number') {
-        used7d = clampPercent(weeklyWin.used_percent);
-        remaining7d = clampPercent(100 - used7d);
-        hasResolvedRemaining = true;
-      }
-      resetsAtMs = weeklyWin.cycle_end_ms ?? weeklyWin.current_cycle?.scheduled_end_ms ?? null;
-      cycleStartMs = weeklyWin.cycle_start_ms ?? weeklyWin.current_cycle?.actual_start_ms ?? null;
-      planType = weeklyWin.plan_type ?? null;
-    }
-
-    if (fiveHourWin) {
-      if (typeof fiveHourWin.remaining_percent === 'number') {
-        remaining5h = clampPercent(fiveHourWin.remaining_percent);
-      } else if (typeof fiveHourWin.used_percent === 'number') {
-        remaining5h = clampPercent(100 - fiveHourWin.used_percent);
-      }
-    }
-
-    if (latestHeaderInfo) {
-      if (!hasResolvedRemaining && latestHeaderInfo.remaining7d !== null) {
-        remaining7d = latestHeaderInfo.remaining7d;
-        used7d = clampPercent(100 - remaining7d);
-        hasResolvedRemaining = true;
-      }
-      if (resetsAtMs === null && latestHeaderInfo.resetsAtMs !== null) {
-        resetsAtMs = latestHeaderInfo.resetsAtMs;
-      }
-      if (remaining5h === null && latestHeaderInfo.remaining5h !== null) {
-        remaining5h = latestHeaderInfo.remaining5h;
-      }
-      if (!planType && latestHeaderInfo.planType) {
-        planType = latestHeaderInfo.planType;
-      }
-    }
-
-    // Auth-file fallback (model_quotas / cooldowns / status_message) when neither snapshot nor header resolved.
-    if (!hasResolvedRemaining && seed.fallbackRemaining7d !== null) {
-      remaining7d = seed.fallbackRemaining7d;
-      used7d = clampPercent(100 - remaining7d);
-    }
-    if (resetsAtMs === null && seed.fallbackResetsAtMs !== null) {
-      resetsAtMs = seed.fallbackResetsAtMs;
-    }
-    if (!planType && seed.fallbackPlanType) {
-      planType = seed.fallbackPlanType;
-    }
-
-    if (cycleStartMs === null && resetsAtMs !== null) {
-      cycleStartMs = resetsAtMs - WEEK_MS;
-    }
+    // If live upstream API confirms quota is available again, do not display a stale 429 exhaustion error.
+    const rawErrorSummary = seed.lastErrorSummary ?? latestHeaderError;
+    const effectiveErrorSummary =
+      usedLiveOverride && remaining7d > 0 && rawErrorSummary?.toLowerCase().includes('limit')
+        ? null
+        : rawErrorSummary;
 
     const matchedCredStat = credentialStats.find((row) =>
       matchesSeedTokens(seed, [
@@ -1260,7 +1568,7 @@ export async function loadLiveQuotaDataset(params: {
       totalCalls: matchedCredStat?.calls ?? matchedAcctStat?.calls ?? 0,
       totalTokens: matchedCredStat?.total_tokens ?? matchedAcctStat?.total_tokens ?? 0,
       estimatedCostUsd: matchedCredStat?.cost ?? matchedAcctStat?.cost ?? 0,
-      lastErrorSummary: seed.lastErrorSummary ?? latestHeaderError,
+      lastErrorSummary: effectiveErrorSummary,
       planType,
       historyPoints,
       historySource: historyPoints.length >= 2 ? 'observed' : 'derived',

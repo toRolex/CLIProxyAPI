@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
-import { useAuthStore } from '@/stores';
+import { useAuthStore, useQuotaStore } from '@/stores';
 import {
   buildAllProviderForecasts,
   getProviderColor,
@@ -98,6 +98,25 @@ export function QuotaForecastPage() {
   const { t } = useTranslation();
   const managementKey = useAuthStore((state) => state.managementKey);
   const featureAvailability = usePanelFeatureAvailability();
+  const codexQuotaStore = useQuotaStore((state) => state.codexQuota);
+  const claudeQuotaStore = useQuotaStore((state) => state.claudeQuota);
+
+  // Track refreshes performed on Credential Management so switching back immediately reflects live quota.
+  const quotaStoreFingerprint = useMemo(() => {
+    const parts: string[] = [];
+    for (const [key, item] of Object.entries(codexQuotaStore)) {
+      if (item?.status === 'success' && item.observedFromUsageHeaders !== true) {
+        parts.push(`cx:${key}:${item.fetchedAtMs ?? item.observedAtMs ?? 0}`);
+      }
+    }
+    for (const [key, item] of Object.entries(claudeQuotaStore)) {
+      if (item?.status === 'success') {
+        parts.push(`cl:${key}:${item.fetchedAtMs ?? 0}`);
+      }
+    }
+    return parts.sort().join('|');
+  }, [codexQuotaStore, claudeQuotaStore]);
+  const lastQuotaFingerprintRef = useRef(quotaStoreFingerprint);
 
   const initialCached = getCachedQuotaDataset(
     featureAvailability.managerServiceBase,
@@ -151,9 +170,15 @@ export function QuotaForecastPage() {
         setLoading(false);
       }
 
-      // Skip network entirely when switching back within the 60s fresh window.
+      const storeChanged = lastQuotaFingerprintRef.current !== quotaStoreFingerprint;
+      if (storeChanged) {
+        lastQuotaFingerprintRef.current = quotaStoreFingerprint;
+      }
+
+      // Skip network entirely when switching back within the 60s fresh window and live quota store hasn't changed.
       if (
         !isManual &&
+        !storeChanged &&
         cached &&
         isQuotaDatasetFresh(
           featureAvailability.managerServiceBase,
@@ -177,6 +202,8 @@ export function QuotaForecastPage() {
           managementKey,
           requestMonitoringAvailable: featureAvailability.requestMonitoringAvailable,
           forceRefresh: isManual,
+          bypassDatasetCache: storeChanged,
+          t,
         });
         if (mountedRef.current) {
           setDataset(result);
@@ -198,6 +225,8 @@ export function QuotaForecastPage() {
       featureAvailability.managerServiceBase,
       featureAvailability.requestMonitoringAvailable,
       managementKey,
+      quotaStoreFingerprint,
+      t,
     ]
   );
 

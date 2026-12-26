@@ -7,8 +7,10 @@ import {
   type ForecastAccount,
 } from './forecastEngine';
 import {
+  extractLiveQuotaFromStoreWindows,
   extractRemainingFromHeaderSnapshot,
   formatAccountErrorSummary,
+  resolveEffectiveQuotaState,
 } from './quotaDataLoader';
 
 const HOUR_MS = 3_600_000;
@@ -202,5 +204,61 @@ describe('forecastEngine', () => {
     const rawJsonErr =
       '{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1798322565}}';
     expect(formatAccountErrorSummary(rawJsonErr)).toBe('Weekly limit reached (429)');
+  });
+
+  it('prefers fresher live wham/usage quota over stale exhausted snapshot and header telemetry', () => {
+    const stale429At = BASE_NOW_MS - 12 * HOUR_MS;
+    const liveQueryAt = BASE_NOW_MS;
+    const newResetAt = BASE_NOW_MS + 7 * 24 * HOUR_MS;
+
+    const liveSnap = extractLiveQuotaFromStoreWindows(
+      [
+        {
+          id: 'weekly',
+          label: 'Weekly',
+          labelKey: 'codex_quota.weekly_limit',
+          usedPercent: 0,
+          resetAtMs: newResetAt,
+          limitWindowSeconds: 604800,
+        },
+      ],
+      liveQueryAt,
+      'pro'
+    );
+
+    expect(liveSnap).not.toBeNull();
+    expect(liveSnap?.remaining7d).toBe(100);
+    expect(liveSnap?.resetsAtMs).toBe(newResetAt);
+
+    const resolved = resolveEffectiveQuotaState({
+      snapshot: {
+        remaining7d: 0,
+        resetsAtMs: BASE_NOW_MS + 18 * HOUR_MS,
+        cycleStartMs: BASE_NOW_MS - 150 * HOUR_MS,
+        remaining5h: null,
+        planType: 'pro',
+        observedAtMs: stale429At,
+        stale: false,
+      },
+      header: {
+        remaining7d: 0,
+        resetsAtMs: BASE_NOW_MS + 18 * HOUR_MS,
+        remaining5h: null,
+        planType: 'pro',
+        observedAtMs: stale429At,
+      },
+      fallback: {
+        remaining7d: 0,
+        resetsAtMs: BASE_NOW_MS + 18 * HOUR_MS,
+        planType: 'pro',
+      },
+      live: liveSnap,
+    });
+
+    expect(resolved.usedLiveOverride).toBe(true);
+    expect(resolved.remaining7d).toBe(100);
+    expect(resolved.used7d).toBe(0);
+    expect(resolved.resetsAtMs).toBe(newResetAt);
+    expect(resolved.cycleStartMs).toBe(newResetAt - 7 * 24 * HOUR_MS);
   });
 });
