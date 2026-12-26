@@ -297,3 +297,34 @@ describe('forecastEngine', () => {
     expect(resolved.cycleStartMs).toBe(newResetAt - 7 * 24 * HOUR_MS);
   });
 });
+
+describe('immutable pooled history', () => {
+  const pool = (accounts: ForecastAccount[], nowMs = BASE_NOW_MS) =>
+    buildProviderPoolForecast({ provider: 'codex', accounts, nowMs, routingPolicy: 'soonest-reset-first' });
+
+  it('leaves the pool blank when only one of two accounts has observations', () => {
+    const accounts = makeCodexAccounts();
+    accounts[1]!.historyPoints = [];
+    expect(pool(accounts).pastCurve).toEqual([]);
+    expect(pool(accounts).historySource).toBe('unavailable');
+  });
+
+  it('keeps the same past total after a refresh, a depletion and a later sample', () => {
+    const accounts = makeCodexAccounts();
+    const t = BASE_NOW_MS - 6 * HOUR_MS;
+    const before = pool(accounts).pastCurve.find(p => p.timestampMs === t);
+    accounts[1]!.remaining7d = 0;
+    accounts[1]!.historyPoints!.push({timestampMs: t + HOUR_MS, remainingPercent: 0});
+    const after = pool(accounts, BASE_NOW_MS + HOUR_MS).pastCurve.find(p => p.timestampMs === t);
+    expect(before?.remainingPercent).toBe(135);
+    expect(after?.remainingPercent).toBe(before?.remainingPercent);
+  });
+
+  it('breaks the line at a reset until a new reading arrives', () => {
+    const accounts = makeCodexAccounts();
+    accounts[1]!.historyPoints![0]!.resetMs = BASE_NOW_MS - 8 * HOUR_MS;
+    expect(pool(accounts).pastCurve.map(p => [p.timestampMs, p.gapBefore])).toEqual([
+      [BASE_NOW_MS - 12 * HOUR_MS, true], [BASE_NOW_MS, true],
+    ]);
+  });
+});

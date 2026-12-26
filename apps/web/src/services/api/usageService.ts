@@ -4147,7 +4147,32 @@ export const dashboardApi = {
   },
 };
 
+export interface WeeklyQuotaSeries {
+  auth_index: string;
+  source_hash?: string;
+  points: {timestamp_ms: number; remaining_percent: number; reset_ms?: number}[];
+}
+
 export const monitoringAnalyticsApi = {
+  getWeeklyHistory: async (base: string, managementKey?: string): Promise<WeeklyQuotaSeries[]> => {
+    if (__DEMO_SITE__ && isDemoMode()) return [];
+    return withUsageServiceError(async () => {
+      const {data} = await axios.get<unknown>(buildUrl(base, '/v0/management/monitoring/weekly-history'), {
+        timeout: USAGE_SERVICE_TIMEOUT_MS,
+        headers: authHeaders(managementKey),
+      });
+      if (!Array.isArray(data) || !data.every(series =>
+        typeof series?.auth_index === 'string' &&
+        (series.source_hash === undefined || typeof series.source_hash === 'string') &&
+        Array.isArray(series.points) && series.points.every((point: unknown) =>
+          !!point && typeof point === 'object' && 'timestamp_ms' in point && Number.isFinite(point.timestamp_ms) &&
+          'remaining_percent' in point && typeof point.remaining_percent === 'number' &&
+          point.remaining_percent >= 0 && point.remaining_percent <= 100 &&
+          (!('reset_ms' in point) || Number.isFinite(point.reset_ms))
+        ))) throw new Error('Invalid weekly quota history');
+      return data;
+    });
+  },
   getHeaderSnapshots: async (
     base: string,
     managementKey: string | undefined,

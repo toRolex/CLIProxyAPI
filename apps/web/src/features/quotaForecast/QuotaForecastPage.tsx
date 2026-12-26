@@ -734,7 +734,7 @@ export function QuotaForecastPage() {
     () => ({
       now: t('quota_forecast.now', { defaultValue: 'Now' }),
       empty: t('quota_forecast.empty_marker', { defaultValue: 'Empty' }),
-      recorded: t('quota_forecast.recorded', { defaultValue: 'Recorded' }),
+      recorded: t('quota_forecast.recorded', { defaultValue: 'Last readings as of this time' }),
       projected: t('quota_forecast.projected', { defaultValue: 'Projected' }),
       remaining: t('quota_forecast.remaining', { defaultValue: 'Remaining' }),
       drainRate: t('quota_forecast.drain_rate', { defaultValue: 'Drain rate' }),
@@ -1002,6 +1002,13 @@ export function QuotaForecastPage() {
                                 <span className={styles.tabular}>
                                   {t('quota_forecast.reset_prefix', { defaultValue: 'Reset' })}{' '}
                                   {formatResetClock(acc.resetsAtMs, dataset.fetchedAtMs)}
+                                  {acc.observedAtMs && (
+                                    <> · {t('quota_forecast.last_reading', { defaultValue: 'Last reading' })}{' '}
+                                      {new Date(acc.observedAtMs).toLocaleString(undefined, {
+                                        month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+                                      })}
+                                    </>
+                                  )}
                                 </span>
                                 {acc.priorityTarget && poolForAccount.length > 1 && (
                                   <button
@@ -1412,11 +1419,11 @@ export function QuotaForecastPage() {
                       <span className={`${styles.metaChip} ${styles.tabular}`}>
                         {pool.historySource === 'observed'
                           ? t('quota_forecast.history_observed', {
-                              defaultValue: 'Observed ({{count}} pts)',
+                              defaultValue: 'Snapshot totals ({{count}} pts)',
                               count: pool.observedPointCount,
                             })
                           : t('quota_forecast.history_estimated', {
-                              defaultValue: 'Estimated cycle',
+                              defaultValue: 'No complete snapshots',
                             })}
                       </span>
                     </div>

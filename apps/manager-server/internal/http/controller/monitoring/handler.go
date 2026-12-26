@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/app"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/http/middleware"
@@ -23,6 +24,21 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := strings.TrimRight(r.URL.Path, "/")
+	if path == "/v0/management/monitoring/weekly-history" {
+		if r.Method != http.MethodGet {
+			response.MethodNotAllowed(w)
+			return
+		}
+		now := time.Now()
+		from := now.UTC().Truncate(24 * time.Hour).Add(-8 * 24 * time.Hour)
+		history, err := h.App.Store.WeeklyHistory(r.Context(), from.UnixMilli(), now.UnixMilli())
+		if err != nil {
+			response.Error(w, http.StatusInternalServerError, err)
+			return
+		}
+		response.JSON(w, http.StatusOK, history)
+		return
+	}
 	if path == "/v0/management/monitoring/header-snapshots" {
 		h.handleHeaderSnapshots(w, r)
 		return

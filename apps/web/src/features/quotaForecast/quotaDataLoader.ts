@@ -9,6 +9,7 @@ import {
   type AccountQuotaSnapshotWindow,
   type MonitoringAnalyticsCredentialTimelinePoint,
   type UsageHeaderSnapshot,
+  type WeeklyQuotaSeries,
 } from '@/services/api';
 import { useConfigStore, useQuotaStore } from '@/stores';
 import type {
@@ -41,15 +42,12 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 const CACHE_FRESH_MS = 60_000;
-const FULL_HISTORY_TTL_MS = 15 * 60_000;
-const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v3';
+const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v4';
 
 interface QuotaForecastCacheEntry {
   cacheKey: string;
   dataset: LiveQuotaDataset | null;
   fetchedAtMs: number;
-  historyEvents: QuotaHeaderTelemetryLike[];
-  fullHistoryFetchedAtMs: number;
   inFlight: Promise<LiveQuotaDataset> | null;
 }
 
@@ -57,8 +55,6 @@ const cacheState: QuotaForecastCacheEntry = {
   cacheKey: '',
   dataset: null,
   fetchedAtMs: 0,
-  historyEvents: [],
-  fullHistoryFetchedAtMs: 0,
   inFlight: null,
 };
 
@@ -139,8 +135,6 @@ export const clearQuotaForecastCache = (): void => {
   cacheState.cacheKey = '';
   cacheState.dataset = null;
   cacheState.fetchedAtMs = 0;
-  cacheState.historyEvents = [];
-  cacheState.fullHistoryFetchedAtMs = 0;
   cacheState.inFlight = null;
   if (typeof window !== 'undefined' && window.sessionStorage) {
     try {
@@ -1096,8 +1090,6 @@ export async function loadLiveQuotaDataset(params: {
     cacheState.cacheKey = cacheKey;
     cacheState.dataset = hydrateFromSessionStorage(cacheKey);
     cacheState.fetchedAtMs = 0;
-    cacheState.historyEvents = [];
-    cacheState.fullHistoryFetchedAtMs = 0;
     cacheState.inFlight = null;
   }
 
@@ -1285,57 +1277,11 @@ export async function loadLiveQuotaDataset(params: {
     // Query CPAMP Usage Service endpoints when available.
     let quotaSnapshotMap = new Map<string, AccountQuotaSnapshotWindow[]>();
     let headerSnapshots: UsageHeaderSnapshot[] = [];
-    let historicalQuotaEvents: QuotaHeaderTelemetryLike[] = [];
+    let weeklyHistory: WeeklyQuotaSeries[] = [];
     let credentialTimeline: MonitoringAnalyticsCredentialTimelinePoint[] = [];
 
     if (managerServiceBase && requestMonitoringAvailable) {
-      // Fetch 7 daily slices with bounded concurrency (max 3) instead of a 14-request burst
-      // so we never saturate browser HTTP/1.1 connections or SQLite's 4-conn pool.
-      const needFullHistory =
-        cacheState.historyEvents.length === 0 ||
-        nowMs - cacheState.fullHistoryFetchedAtMs > FULL_HISTORY_TTL_MS;
-      const sliceRanges: Array<{ from_ms: number; to_ms: number; limit: number }> = needFullHistory
-        ? Array.from({ length: 7 }, (_, idx) => {
-            const toMs = nowMs - idx * DAY_MS;
-            return { from_ms: toMs - DAY_MS, to_ms: toMs, limit: 24 };
-          })
-        : [{ from_ms: nowMs - 12 * HOUR_MS, to_ms: nowMs, limit: 24 }];
-
-      const fetchHistorySlicesBounded = async () => {
-        const results: Array<PromiseSettledResult<Awaited<ReturnType<typeof monitoringAnalyticsApi.getAnalytics>>>> = [];
-        const concurrency = 3;
-        let cursor = 0;
-        const worker = async () => {
-          while (cursor < sliceRanges.length) {
-            const idx = cursor++;
-            const slice = sliceRanges[idx]!;
-            try {
-              const value = await monitoringAnalyticsApi.getAnalytics(
-                managerServiceBase,
-                managementKey,
-                {
-                  from_ms: slice.from_ms,
-                  to_ms: slice.to_ms,
-                  now_ms: nowMs,
-                  include: {
-                    events_page: { limit: slice.limit },
-                  },
-                }
-              );
-              results[idx] = { status: 'fulfilled', value };
-            } catch (reason) {
-              results[idx] = { status: 'rejected', reason };
-            }
-          }
-        };
-        await Promise.all(
-          Array.from({ length: Math.min(concurrency, sliceRanges.length) }, () => worker())
-        );
-        return results;
-      };
-
-      // Only request 24h credential_timeline (31x faster than 7d account_stats + credential_stats + timeline).
-      const [snapshotsRes, headersRes, analyticsRes, historySlicesRes] = await Promise.all([
+      const [snapshotsRes, headersRes, analyticsRes, historyRes] = await Promise.all([
         Promise.allSettled([
           seeds.length > 0
             ? accountQuotaSnapshotApi.query(
@@ -1368,7 +1314,7 @@ export async function loadLiveQuotaDataset(params: {
             }
           ),
         ]).then((r) => r[0]!),
-        fetchHistorySlicesBounded(),
+        Promise.allSettled([monitoringAnalyticsApi.getWeeklyHistory(managerServiceBase, managementKey)]).then(r => r[0]!),
       ]);
 
       if (snapshotsRes.status === 'fulfilled') {
@@ -1391,38 +1337,8 @@ export async function loadLiveQuotaDataset(params: {
         warnings.push('Monitoring analytics endpoint unavailable');
       }
 
-      const freshEvents: QuotaHeaderTelemetryLike[] = [];
-      for (const slice of historySlicesRes) {
-        if (slice.status !== 'fulfilled') continue;
-        const items = slice.value.events?.items ?? [];
-        for (const item of items) {
-          if (
-            typeof item.header_quota_used_percent === 'number' ||
-            item.response_metadata?.quota
-          ) {
-            freshEvents.push(item as QuotaHeaderTelemetryLike);
-          }
-        }
-      }
-
-      const cutoff7d = nowMs - WEEK_MS - HOUR_MS;
-      const dedupeEvents = (events: QuotaHeaderTelemetryLike[]): QuotaHeaderTelemetryLike[] => {
-        const seen = new Map<string, QuotaHeaderTelemetryLike>();
-        for (const ev of events) {
-          if (ev.timestamp_ms < cutoff7d) continue;
-          const key = `${ev.timestamp_ms}|${ev.auth_index ?? ''}|${ev.account_snapshot ?? ''}|${ev.source ?? ''}`;
-          seen.set(key, ev);
-        }
-        return Array.from(seen.values());
-      };
-
-      if (needFullHistory) {
-        cacheState.historyEvents = dedupeEvents(freshEvents);
-        cacheState.fullHistoryFetchedAtMs = nowMs;
-      } else {
-        cacheState.historyEvents = dedupeEvents([...cacheState.historyEvents, ...freshEvents]);
-      }
-      historicalQuotaEvents = cacheState.historyEvents;
+      if (historyRes.status === 'fulfilled') weeklyHistory = historyRes.value;
+      else warnings.push('Weekly quota history unavailable');
     }
 
     if (liveFetchTasks.length > 0) {
@@ -1487,10 +1403,7 @@ export async function loadLiveQuotaDataset(params: {
     });
   }
 
-  const allTelemetrySnaps: QuotaHeaderTelemetryLike[] = [
-    ...historicalQuotaEvents,
-    ...headerSnapshots,
-  ];
+  const allTelemetrySnaps = headerSnapshots;
 
   // Normalize each seed into a ForecastAccount.
   const accounts: ForecastAccount[] = seeds.map((seed) => {
@@ -1511,13 +1424,25 @@ export async function loadLiveQuotaDataset(params: {
       .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
 
     const rawHistoryPoints: ObservedQuotaPoint[] = [];
+    if (seed.provider === 'codex') {
+      const indices = new Set([seed.authIndex, ...matchingHeaders.map(h => h.auth_index)].filter(Boolean));
+      const hashes = new Set(matchingHeaders.map(h => h.source_hash).filter(Boolean));
+      for (const series of weeklyHistory) {
+        if (!indices.has(series.auth_index) && !(series.source_hash && hashes.has(series.source_hash))) continue;
+        for (const point of series.points) {
+          if (point.timestamp_ms <= nowMs) rawHistoryPoints.push({
+            timestampMs: point.timestamp_ms, remainingPercent: point.remaining_percent, resetMs: point.reset_ms,
+          });
+        }
+      }
+    }
     let latestHeaderInfo: (ReturnType<typeof extractRemainingFromHeaderSnapshot> & { observedAtMs: number }) | null = null;
     let latestHeaderError: string | null = null;
 
     for (const snap of matchingHeaders) {
       const parsed = extractRemainingFromHeaderSnapshot(snap);
       if (parsed.remaining7d !== null) {
-        rawHistoryPoints.push({
+        if (seed.provider !== 'codex') rawHistoryPoints.push({
           timestampMs: snap.timestamp_ms,
           remainingPercent: parsed.remaining7d,
         });
@@ -1572,14 +1497,16 @@ export async function loadLiveQuotaDataset(params: {
     const { remaining7d, used7d, resetsAtMs, cycleStartMs, remaining5h, planType, usedLiveOverride } =
       resolvedQuota;
 
-    if (usedLiveOverride && liveQuota && liveQuota.remaining7d !== null) {
+    if (seed.provider !== 'codex' && usedLiveOverride && liveQuota && liveQuota.remaining7d !== null) {
       rawHistoryPoints.push({
-        timestampMs: Math.max(liveQuota.observedAtMs, nowMs),
+        timestampMs: liveQuota.observedAtMs,
         remainingPercent: remaining7d,
       });
     }
 
-    const historyPoints = downsampleObservedHistory(rawHistoryPoints);
+    const historyPoints = seed.provider === 'codex'
+      ? rawHistoryPoints.sort((a,b) => a.timestampMs - b.timestampMs)
+      : downsampleObservedHistory(rawHistoryPoints);
 
     // If live upstream API confirms quota is available again, do not display a stale 429 exhaustion error.
     const rawErrorSummary = seed.lastErrorSummary ?? latestHeaderError;
@@ -1628,8 +1555,10 @@ export async function loadLiveQuotaDataset(params: {
       estimatedCostUsd: 0,
       lastErrorSummary: effectiveErrorSummary,
       planType,
+      observedAtMs: usedLiveOverride ? liveQuota?.observedAtMs :
+        Math.max(latestHeaderInfo?.observedAtMs ?? 0, weeklyWin?.observed_at_ms ?? 0) || undefined,
       historyPoints,
-      historySource: historyPoints.length >= 2 ? 'observed' : 'derived',
+      historySource: historyPoints.length ? 'observed' : 'unavailable',
     };
   });
 

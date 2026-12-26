@@ -71,9 +71,10 @@ export type RoutingPolicy =
   | 'round-robin'
   | 'weighted-round-robin';
 export type BurnWindowHours = 1 | 3 | 6 | 24;
-export type HistorySourceKind = 'observed' | 'derived';
+export type HistorySourceKind = 'observed' | 'unavailable';
 
 export interface ObservedQuotaPoint {
+  resetMs?: number;
   timestampMs: number;
   remainingPercent: number;
 }
@@ -111,11 +112,13 @@ export interface ForecastAccount {
   estimatedCostUsd: number;
   lastErrorSummary: string | null;
   planType: string | null;
+  observedAtMs?: number;
   historyPoints?: ObservedQuotaPoint[];
   historySource?: HistorySourceKind;
 }
 
 export interface CurvePoint {
+  gapBefore?: boolean;
   timeHours: number;
   timestampMs: number;
   remainingPercent: number;
@@ -244,93 +247,6 @@ export const resolveAccountBurnRate = (
     : 0;
 };
 
-const prepareSortedHistoryWithNow = (
-  account: ForecastAccount,
-  nowMs: number
-): ObservedQuotaPoint[] => {
-  const current = clampPercent(account.remaining7d);
-  const points = (account.historyPoints ?? [])
-    .filter((pt) => Number.isFinite(pt.timestampMs) && Number.isFinite(pt.remainingPercent))
-    .sort((a, b) => a.timestampMs - b.timestampMs);
-
-  if (points.length === 0) return [];
-  if (points[points.length - 1]!.timestampMs < nowMs - 60_000) {
-    return [...points, { timestampMs: nowMs, remainingPercent: current }];
-  }
-  return points;
-};
-
-const evaluateAccountPastRemaining = (
-  account: ForecastAccount,
-  timeMs: number,
-  nowMs: number,
-  burnRatePerHour: number,
-  preSortedWithNow?: readonly ObservedQuotaPoint[]
-): number => {
-  const current = clampPercent(account.remaining7d);
-  const withNow = preSortedWithNow ?? prepareSortedHistoryWithNow(account, nowMs);
-
-  if (withNow.length > 0) {
-    if (timeMs >= nowMs) return current;
-
-    if (timeMs <= withNow[0]!.timestampMs) {
-      const first = withNow[0]!;
-      const cycleStart = account.cycleStartMs;
-      if (cycleStart && cycleStart < first.timestampMs) {
-        if (timeMs <= cycleStart) return 100;
-        const frac = (timeMs - cycleStart) / (first.timestampMs - cycleStart);
-        return clampPercent(100 - frac * (100 - clampPercent(first.remainingPercent)));
-      }
-      return clampPercent(first.remainingPercent);
-    }
-
-    // Binary search for the smallest index >= 1 with withNow[idx].timestampMs >= timeMs.
-    let lo = 1;
-    let hi = withNow.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (withNow[mid]!.timestampMs < timeMs) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-
-    const next = withNow[lo]!;
-    if (timeMs <= next.timestampMs) {
-      const prev = withNow[lo - 1]!;
-      const span = next.timestampMs - prev.timestampMs;
-      if (span <= 0) return clampPercent(next.remainingPercent);
-      // Preserve sharp upward reset jumps instead of drawing a diagonal ramp up.
-      if (next.remainingPercent - prev.remainingPercent > 20) {
-        return timeMs < next.timestampMs - 60_000
-          ? clampPercent(prev.remainingPercent)
-          : clampPercent(next.remainingPercent);
-      }
-      const frac = (timeMs - prev.timestampMs) / span;
-      return clampPercent(
-        prev.remainingPercent + frac * (next.remainingPercent - prev.remainingPercent)
-      );
-    }
-    return current;
-  }
-
-  // Derived smooth cycle curve when only the latest snapshot exists.
-  const hoursBeforeNow = Math.max(0, (nowMs - timeMs) / HOUR_MS);
-  if (account.cycleStartMs && account.cycleStartMs < nowMs) {
-    if (timeMs <= account.cycleStartMs) return 100;
-    const elapsed = Math.max(1, nowMs - account.cycleStartMs);
-    const frac = Math.max(0, Math.min(1, (timeMs - account.cycleStartMs) / elapsed));
-    return clampPercent(100 - frac * (100 - current));
-  }
-
-  if (burnRatePerHour > 0) {
-    return clampPercent(current + hoursBeforeNow * burnRatePerHour);
-  }
-
-  return current;
-};
-
 interface SimAccountState {
   account: ForecastAccount;
   remaining: number;
@@ -439,7 +355,7 @@ export function buildProviderPoolForecast(
       nowMs,
       routingPolicy,
       usageMultiplier: safeMultiplier,
-      historySource: 'derived',
+      historySource: 'unavailable',
       observedPointCount: 0,
       currentPoolRemainingPercent: 0,
       baseBurnRatePerHour: 0,
@@ -449,10 +365,7 @@ export function buildProviderPoolForecast(
       firstEmptyAccount: null,
       nextReset: null,
       resetEvents: [],
-      pastCurve: [
-        { timeHours: -pastHours, timestampMs: nowMs - pastHours * HOUR_MS, remainingPercent: 0, drainRatePerHour: 0 },
-        { timeHours: 0, timestampMs: nowMs, remainingPercent: 0, drainRatePerHour: 0 },
-      ],
+      pastCurve: [],
       futureCurve: [
         { timeHours: 0, timestampMs: nowMs, remainingPercent: 0, drainRatePerHour: 0 },
         { timeHours: horizonHours, timestampMs: nowMs + horizonHours * HOUR_MS, remainingPercent: 0, drainRatePerHour: 0 },
@@ -467,83 +380,58 @@ export function buildProviderPoolForecast(
 
   const perAccountBurnRates = new Map<string, number>();
   let baseBurnRatePerHour = 0;
-  let observedPointCount = 0;
   const pastWindowStartMs = nowMs - pastHours * HOUR_MS;
-
+  const observations = new Map<number, Map<string, ObservedQuotaPoint>>();
+  const pastTracesByAccount = new Map<string, CurvePoint[]>();
   for (const acc of activeAccounts) {
     const rate = resolveAccountBurnRate(acc, burnWindowHours);
     perAccountBurnRates.set(acc.id, rate);
     baseBurnRatePerHour += rate;
-    const pts = (acc.historyPoints ?? []).filter(
-      (pt) => pt.timestampMs >= pastWindowStartMs && pt.timestampMs <= nowMs
-    );
-    observedPointCount += pts.length;
-  }
-
-  const effectiveBurnRatePerHour = baseBurnRatePerHour * safeMultiplier;
-  const historySource: HistorySourceKind = observedPointCount >= 2 ? 'observed' : 'derived';
-
-  // Build past curve timestamps combining regular grid + observed snapshot timestamps.
-  const pastTimestampsSet = new Set<number>();
-  const pastStepHours = 4;
-  for (let h = -pastHours; h <= 0; h += pastStepHours) {
-    pastTimestampsSet.add(nowMs + h * HOUR_MS);
-  }
-  pastTimestampsSet.add(nowMs);
-  for (const acc of activeAccounts) {
-    for (const pt of acc.historyPoints ?? []) {
-      if (pt.timestampMs >= pastWindowStartMs && pt.timestampMs <= nowMs) {
-        pastTimestampsSet.add(pt.timestampMs);
-      }
-    }
-    if (acc.cycleStartMs && acc.cycleStartMs >= pastWindowStartMs && acc.cycleStartMs <= nowMs) {
-      pastTimestampsSet.add(acc.cycleStartMs);
-    }
-  }
-  const pastTimestamps = Array.from(pastTimestampsSet).sort((a, b) => a - b);
-
-  const pastTracesByAccount = new Map<string, CurvePoint[]>();
-  const sortedHistoryByAccount = new Map<string, ObservedQuotaPoint[]>();
-  for (const acc of activeAccounts) {
     pastTracesByAccount.set(acc.id, []);
-    sortedHistoryByAccount.set(acc.id, prepareSortedHistoryWithNow(acc, nowMs));
+    for (const pt of acc.historyPoints ?? []) {
+      if (!Number.isFinite(pt.timestampMs) || !Number.isFinite(pt.remainingPercent) ||
+          pt.timestampMs > nowMs || pt.timestampMs < pastWindowStartMs - 24 * HOUR_MS) continue;
+      const batch = observations.get(pt.timestampMs) ?? new Map<string, ObservedQuotaPoint>();
+      batch.set(acc.id, pt);
+      observations.set(pt.timestampMs, batch);
+    }
   }
-
+  const effectiveBurnRatePerHour = baseBurnRatePerHour * safeMultiplier;
+  // Replay only evidence available at that instant. Never interpolate from a later reading.
+  const latest = new Map<string, ObservedQuotaPoint>();
   const pastCurve: CurvePoint[] = [];
-  for (let idx = 0; idx < pastTimestamps.length; idx += 1) {
-    const ts = pastTimestamps[idx]!;
-    const timeHours = (ts - nowMs) / HOUR_MS;
-    let sumRemaining = 0;
-    for (const acc of activeAccounts) {
-      const rem = evaluateAccountPastRemaining(
-        acc,
-        ts,
-        nowMs,
-        perAccountBurnRates.get(acc.id) ?? 0,
-        sortedHistoryByAccount.get(acc.id)
-      );
-      sumRemaining += rem;
-      pastTracesByAccount.get(acc.id)!.push({
-        timeHours,
-        timestampMs: ts,
-        remainingPercent: rem,
-        drainRatePerHour: perAccountBurnRates.get(acc.id) ?? 0,
+  let validUntil = 0;
+  const windowStart = new Map<CurvePoint[], number>();
+  for (const [timestampMs, batch] of [...observations].sort(([a], [b]) => a - b)) {
+    for (const [id, point] of batch) latest.set(id, point);
+    if (timestampMs < pastWindowStartMs || latest.size !== poolCount) continue;
+    const expires = Math.min(...Array.from(latest.values(), point =>
+      Math.min(point.timestampMs + 24 * HOUR_MS, point.resetMs || Infinity)));
+    if (timestampMs >= expires) continue;
+    const gapBefore = timestampMs >= validUntil;
+    validUntil = expires;
+    const append = (curve: CurvePoint[], remainingPercent: number) => {
+      // Use a trailing hour, so two accounts reporting milliseconds apart cannot spike the rate.
+      let start = gapBefore ? curve.length : windowStart.get(curve) ?? 0;
+      while (start + 1 < curve.length && curve[start + 1]!.timestampMs <= timestampMs - HOUR_MS) start++;
+      windowStart.set(curve, start);
+      const prev = curve[start];
+      const elapsed = prev ? Math.max(1, (timestampMs - prev.timestampMs) / HOUR_MS) : 1;
+      curve.push({
+        timestampMs, timeHours: (timestampMs - nowMs) / HOUR_MS, remainingPercent, gapBefore,
+        drainRatePerHour: prev && !gapBefore ? Math.max(0, prev.remainingPercent - remainingPercent) / elapsed : 0,
       });
+    };
+    let total = 0;
+    for (const [id, point] of latest) {
+      const remaining = clampPercent(point.remainingPercent);
+      total += remaining;
+      append(pastTracesByAccount.get(id)!, remaining);
     }
-    const clampedSum = Math.max(0, Math.min(poolCapacityPercent, sumRemaining));
-    const prev = pastCurve[pastCurve.length - 1];
-    let drainRate = baseBurnRatePerHour;
-    if (prev && timeHours > prev.timeHours + EPS) {
-      const drop = prev.remainingPercent - clampedSum;
-      drainRate = drop >= 0 ? drop / (timeHours - prev.timeHours) : 0;
-    }
-    pastCurve.push({
-      timeHours,
-      timestampMs: ts,
-      remainingPercent: clampedSum,
-      drainRatePerHour: drainRate,
-    });
+    append(pastCurve, total);
   }
+  const observedPointCount = pastCurve.length;
+  const historySource: HistorySourceKind = observedPointCount ? 'observed' : 'unavailable';
 
   // Discrete-event future simulation on summed pool scale (0 .. N * 100%).
   const simStates: SimAccountState[] = activeAccounts.map((acc) => {

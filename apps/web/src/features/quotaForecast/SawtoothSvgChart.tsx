@@ -84,6 +84,11 @@ const evaluateCurveAtHour = (
   const curr = points[lo]!;
   if (hour <= curr.timeHours + 1e-6) {
     const prev = points[lo - 1]!;
+    if (curr.gapBefore !== undefined) {
+      if (hour >= curr.timeHours) return mode === 'remaining' ? curr.remainingPercent : curr.drainRatePerHour;
+      if (curr.gapBefore && hour > prev.timeHours) return null;
+      return mode === 'remaining' ? prev.remainingPercent : prev.drainRatePerHour;
+    }
     const span = curr.timeHours - prev.timeHours;
     if (span <= 1e-6) {
       return mode === 'remaining' ? curr.remainingPercent : curr.drainRatePerHour;
@@ -109,7 +114,8 @@ const buildPolylinePath = (
     .map((pt, idx) => {
       const x = xOf(pt.timeHours).toFixed(2);
       const y = yOf(mode === 'remaining' ? pt.remainingPercent : pt.drainRatePerHour).toFixed(2);
-      return `${idx === 0 ? 'M' : 'L'}${x},${y}`;
+      if (idx === 0 || pt.gapBefore) return `M${x},${y}`;
+      return pt.gapBefore === false ? `H${x}V${y}` : `L${x},${y}`;
     })
     .join(' ');
 };
@@ -121,6 +127,12 @@ const buildAreaPath = (
   mode: ForecastChartMode
 ): string => {
   if (points.length < 2) return '';
+  const segments: CurvePoint[][] = [];
+  for (const point of points) {
+    if (!segments.length || point.gapBefore) segments.push([]);
+    segments[segments.length - 1]!.push(point);
+  }
+  if (segments.length > 1) return segments.map(segment => buildAreaPath(segment, xOf, yOf, mode)).join(' ');
   const line = buildPolylinePath(points, xOf, yOf, mode);
   const baseY = (PAD.top + PLOT_H).toFixed(2);
   const firstX = xOf(points[0]!.timeHours).toFixed(2);
@@ -157,6 +169,7 @@ const clipCurveToWindow = (
     const val = evaluateCurveAtHour(points, endH, mode);
     if (val !== null) {
       result.push({
+        gapBefore: points[0]?.gapBefore === undefined ? undefined : false,
         timeHours: endH,
         timestampMs: nowMs + endH * 3_600_000,
         remainingPercent: mode === 'remaining' ? val : 0,
