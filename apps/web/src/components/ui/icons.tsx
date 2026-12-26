@@ -756,10 +756,11 @@ export function IconSidebarMonitor({ size = 20, ...props }: IconProps) {
 export function IconSidebarQuotaForecast({ size = 20, ...props }: IconProps) {
   return (
     <svg {...sidebarSvgProps} width={size} height={size} {...props}>
-      <path d="M3.5 19.5h17" />
-      <path d="M4.5 8.5 9.5 13.5 9.5 6.5 15 12" />
-      <path d="M15 12 19.5 16" strokeDasharray="2 2" />
-      <circle cx="9.5" cy="6.5" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="5.5" cy="12" r="2.2" />
+      <circle cx="18.5" cy="6.5" r="2.2" />
+      <circle cx="18.5" cy="17.5" r="2.2" />
+      <path d="M7.7 12h4.2c1.6 0 2.4-.9 2.4-2.5v-1c0-1.1.7-2 2-2" />
+      <path d="M11.9 12c1.6 0 2.4.9 2.4 2.5v1c0 1.1.7 2 2 2" />
     </svg>
   );
 }

@@ -154,10 +154,17 @@ export const clearQuotaForecastCache = (): void => {
   }
 };
 
+export type SessionAffinityRebindMode = 'quota' | 'any' | 'never';
+
 export interface LiveRoutingMeta {
   strategyLabel: string;
   routingPolicy: RoutingPolicy;
   sessionAffinity: boolean;
+  sessionAffinityTtl: string;
+  sessionAffinityRebindOn: SessionAffinityRebindMode;
+  requestRetry: number;
+  maxRetryCredentials: number;
+  availableModels: string[];
   websocketsEnabledCount: number;
   totalAccountCount: number;
 }
@@ -216,9 +223,19 @@ const parseRoutingPolicy = (rawStrategy: string): RoutingPolicy => {
   return 'round-robin';
 };
 
-const extractRoutingMetaFromConfig = (config: Config | null): Omit<LiveRoutingMeta, 'websocketsEnabledCount' | 'totalAccountCount'> => {
+const parseSessionAffinityRebindMode = (raw: string): SessionAffinityRebindMode => {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'quota') return 'quota';
+  if (normalized === 'never') return 'never';
+  return 'any';
+};
+
+const extractRoutingMetaFromConfig = (
+  config: Config | null
+): Omit<LiveRoutingMeta, 'websocketsEnabledCount' | 'totalAccountCount' | 'availableModels'> => {
   const raw = isRecord(config?.raw) ? config.raw : undefined;
   const routingObj = isRecord(raw?.routing) ? raw.routing : undefined;
+  const retryObj = isRecord(routingObj?.retry) ? routingObj.retry : undefined;
 
   const strategyFromRaw =
     readString(routingObj, ['strategy', 'routing-strategy', 'routingStrategy']) ||
@@ -231,10 +248,39 @@ const extractRoutingMetaFromConfig = (config: Config | null): Omit<LiveRoutingMe
     readBoolean(raw, ['session-affinity', 'sessionAffinity', 'session_affinity']) ??
     Boolean(isRecord(routingObj?.['session-affinity']) || isRecord(raw?.['session-affinity']));
 
+  const sessionAffinityTtl =
+    readString(routingObj, ['session-affinity-ttl', 'sessionAffinityTtl', 'session_affinity_ttl']) ||
+    readString(raw, ['session-affinity-ttl', 'sessionAffinityTtl']) ||
+    '1h';
+
+  const rawRebind =
+    readString(routingObj, [
+      'session-affinity-rebind-on',
+      'sessionAffinityRebindOn',
+      'session_affinity_rebind_on',
+    ]) ||
+    readString(raw, ['session-affinity-rebind-on', 'sessionAffinityRebindOn']) ||
+    'any';
+
+  const rawRequestRetry =
+    readNumber(retryObj, ['request-retry', 'requestRetry']) ??
+    readNumber(raw, ['request-retry', 'requestRetry']) ??
+    config?.requestRetry ??
+    2;
+
+  const rawMaxRetryCredentials =
+    readNumber(retryObj, ['max-retry-credentials', 'maxRetryCredentials']) ??
+    readNumber(raw, ['max-retry-credentials', 'maxRetryCredentials']) ??
+    0;
+
   return {
     strategyLabel: strategyFromRaw,
     routingPolicy: parseRoutingPolicy(strategyFromRaw),
     sessionAffinity,
+    sessionAffinityTtl,
+    sessionAffinityRebindOn: parseSessionAffinityRebindMode(rawRebind),
+    requestRetry: Math.max(0, Math.round(rawRequestRetry)),
+    maxRetryCredentials: Math.max(0, Math.round(rawMaxRetryCredentials)),
   };
 };
 
@@ -243,18 +289,18 @@ const inferRelayOriginNode = (baseUrl?: string, prefix?: string): string => {
   const trimmedPrefix = (prefix ?? '').trim();
 
   if (trimmedUrl.includes('127.0.0.1:8316') || trimmedUrl.includes('localhost:8316')) {
-    return trimmedPrefix ? `${trimmedPrefix} · relay :8316` : 'kiddeair-2 relay (:8316)';
+    return 'API Key · 127.0.0.1:8316';
   }
   if (trimmedUrl) {
     try {
       const parsed = new URL(trimmedUrl);
       const host = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
-      return trimmedPrefix ? `${trimmedPrefix} · ${host}` : `relay (${host})`;
+      return `API Key · ${host}`;
     } catch {
-      return trimmedPrefix || trimmedUrl;
+      return `API Key · ${trimmedUrl}`;
     }
   }
-  return trimmedPrefix ? `${trimmedPrefix} · API key` : 'API key';
+  return trimmedPrefix ? `API Key · ${trimmedPrefix}` : 'API Key';
 };
 
 const maskApiKeyTail = (apiKey?: string): string => {
@@ -895,7 +941,7 @@ const buildSeedFromAuthFile = (file: AuthFileItem): RawAccountSeed => {
   const priority = readNumber(record, ['priority']) ?? 0;
   const weight = readNumber(record, ['weight']) ?? 1;
   const baseUrl = readString(record, ['base_url', 'baseUrl', 'base-url']);
-  const originNode = baseUrl ? inferRelayOriginNode(baseUrl) : 'Titan local · OAuth';
+  const originNode = baseUrl ? inferRelayOriginNode(baseUrl) : 'OAuth · Titan local';
 
   const tokens = new Set<string>([
     ...matchKeyTokens(file.name),
@@ -1591,10 +1637,26 @@ export async function loadLiveQuotaDataset(params: {
 
     const websocketsEnabledCount = accounts.filter((a) => a.websockets).length;
 
+    const modelSet = new Set<string>();
+    for (const snap of allTelemetrySnaps) {
+      const m = String(snap.model ?? '').trim();
+      if (m) modelSet.add(m);
+    }
+    for (const keyCfg of [...codexKeys, ...claudeKeys, ...geminiKeys, ...xaiKeys]) {
+      if (Array.isArray(keyCfg.models)) {
+        for (const entry of keyCfg.models) {
+          const name = String(entry?.alias || entry?.name || '').trim();
+          if (name) modelSet.add(name);
+        }
+      }
+    }
+    const availableModels = Array.from(modelSet).sort((a, b) => a.localeCompare(b));
+
     const dataset: LiveQuotaDataset = {
       accounts,
       routing: {
         ...routingBase,
+        availableModels,
         websocketsEnabledCount,
         totalAccountCount: accounts.length,
       },

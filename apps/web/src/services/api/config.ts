@@ -41,6 +41,12 @@ export const configApi = {
   updateRequestRetry: (retryCount: number) => apiClient.put('/request-retry', { value: retryCount }),
 
   /**
+   * 更新每轮最多凭证数
+   */
+  updateMaxRetryCredentials: (count: number) =>
+    apiClient.put('/max-retry-credentials', { value: count }),
+
+  /**
    * 配额回退：切换项目
    */
   updateSwitchProject: (enabled: boolean) =>
