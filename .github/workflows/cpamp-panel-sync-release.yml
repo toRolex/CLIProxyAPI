@@ -74,13 +74,16 @@ jobs:
 
           TARGET_REF="refs/cpamp-upstream/${UPSTREAM_TAG}"
           TARGET_SHA=$(git rev-parse "${TARGET_REF}^{commit}")
-          OLD_BASE=$(git rev-parse HEAD~1)
-          echo "Current CPAMP parent: ${OLD_BASE}, target ${UPSTREAM_TAG}: ${TARGET_SHA}"
+          echo "Target ${UPSTREAM_TAG}: ${TARGET_SHA}"
 
-          if [ "$OLD_BASE" = "$TARGET_SHA" ]; then
+          if git merge-base --is-ancestor "${TARGET_SHA}" HEAD; then
             echo "Already based on ${UPSTREAM_TAG}; no rebase needed."
             exit 0
           fi
+
+          git fetch --no-tags cpamp-upstream main:refs/cpamp-upstream/main
+          OLD_BASE=$(git merge-base HEAD refs/cpamp-upstream/main)
+          echo "Current CPAMP upstream base: ${OLD_BASE}, rebasing onto ${TARGET_SHA}"
 
           PRE_REBASE_HEAD=$(git rev-parse HEAD)
           set +e
@@ -94,13 +97,13 @@ jobs:
             TITLE="CPAMP panel upstream sync conflict: ${UPSTREAM_TAG}"
             BODY=$(printf "Automated rebase of \`%s\` onto \`%s@%s\` hit conflicts.\n\nConflicting files:\n\`\`\`\n%s\n\`\`\`\n\nWorkflow run: %s/%s/actions/runs/%s\n" \
               "$PANEL_BRANCH" "$UPSTREAM_REPO" "$UPSTREAM_TAG" "${CONFLICTS:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
-            EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
+            EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' 2>/dev/null || true)
             if [ -n "$EXISTING" ]; then
-              gh issue comment --repo "${GITHUB_REPOSITORY}" "$EXISTING" --body "$BODY"
+              gh issue comment --repo "${GITHUB_REPOSITORY}" "$EXISTING" --body "$BODY" 2>/dev/null || true
             else
-              gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY"
+              gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY" 2>/dev/null || true
             fi
-            echo "Rebase conflict detected; notified via GitHub Issue." >&2
+            echo "Rebase conflict detected on: ${CONFLICTS:-unknown}" >&2
             exit 1
           fi
 
@@ -126,7 +129,7 @@ jobs:
         run: |
           npm ci
           npm --workspace apps/web run type-check
-          npx --workspace apps/web vitest run src/features/quotaForecast/forecastEngine.test.ts
+          npx --workspace apps/web vitest run src/features/quotaForecast/
           npm --workspace apps/web run build
           mkdir -p dist-panel
           cp apps/web/dist/index.html dist-panel/management.html
