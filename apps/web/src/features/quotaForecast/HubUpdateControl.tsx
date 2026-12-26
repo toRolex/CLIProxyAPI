@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button } from '@/components/ui/Button';
-import { IconRefreshCw } from '@/components/ui/icons';
+import { IconExternalLink, IconRefreshCw } from '@/components/ui/icons';
 import { apiClient } from '@/services/api/client';
 import { useNotificationStore } from '@/stores';
 import type { ConnectionStatus } from '@/types';
+import { compareVersions } from '@/utils/version';
+import styles from './HubUpdateControl.module.scss';
 
-interface HubComponentStatus {
+export interface HubComponentStatus {
   installed: string;
   latest: string;
   update_available: boolean;
   release_url?: string;
 }
 
-interface HubUpgradeJob {
+export interface HubUpgradeJob {
   state: 'idle' | 'running' | 'succeeded' | 'failed' | string;
   target?: string;
   started_at?: string;
@@ -20,7 +21,7 @@ interface HubUpgradeJob {
   message?: string;
 }
 
-interface HubUpdateStatus {
+export interface HubUpdateStatus {
   enabled: boolean;
   repo: string;
   checked_at: string;
@@ -30,16 +31,35 @@ interface HubUpdateStatus {
   error?: string;
 }
 
-interface HubUpdateControlProps {
-  connectionStatus: ConnectionStatus;
-  refreshSignal?: number;
+export const extractCpampUpstreamVersion = (panelTag: string): string => {
+  const match = panelTag.trim().match(/^panel-(v?\d+\.\d+\.\d+)/i);
+  if (!match) return '';
+  const ver = match[1]!;
+  return ver.startsWith('v') || ver.startsWith('V') ? `v${ver.slice(1)}` : `v${ver}`;
+};
+
+const normalizeShortVersion = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed.startsWith('v') || trimmed.startsWith('V') ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+};
+
+export interface UseHubUpdateResult {
+  status: HubUpdateStatus | null;
+  checking: boolean;
+  submitting: 'cpa' | 'panel' | 'all' | null;
+  checkNow: () => Promise<void>;
+  applyUpdate: (target: 'cpa' | 'panel' | 'all') => Promise<void>;
 }
 
-export function HubUpdateControl({ connectionStatus, refreshSignal }: HubUpdateControlProps) {
-  const { showNotification } = useNotificationStore();
+export function useHubUpdateStatus(
+  connectionStatus: ConnectionStatus,
+  refreshSignal?: number
+): UseHubUpdateResult {
+  const showNotification = useNotificationStore((state) => state.showNotification);
   const [status, setStatus] = useState<HubUpdateStatus | null>(null);
   const [checking, setChecking] = useState(false);
-  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState<'cpa' | 'panel' | 'all' | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
@@ -76,7 +96,7 @@ export function HubUpdateControl({ connectionStatus, refreshSignal }: HubUpdateC
   }, [connectionStatus, refreshSignal, fetchStatus, stopPolling]);
 
   const startPolling = useCallback(
-    (target: string) => {
+    (target: 'cpa' | 'panel' | 'all') => {
       stopPolling();
       let attempts = 0;
       pollTimerRef.current = window.setInterval(() => {
@@ -104,39 +124,43 @@ export function HubUpdateControl({ connectionStatus, refreshSignal }: HubUpdateC
     [fetchStatus, showNotification, stopPolling]
   );
 
-  const handleCheck = useCallback(async () => {
+  const checkNow = useCallback(async () => {
     setChecking(true);
     try {
       const next = await fetchStatus(true);
       if (!next) {
-        showNotification('未能获取薄 Fork 更新状态', 'warning');
+        showNotification('未能获取 Hub 更新状态', 'warning');
       } else if (next.error) {
         showNotification(`检查更新失败: ${next.error}`, 'warning');
       } else if (next.cpa.update_available || next.panel.update_available) {
-        showNotification('检测到新版本，可点击按钮更新', 'info');
+        showNotification('检测到新版本，可点击卡片内按钮升级', 'info');
       } else {
-        showNotification('CPA 与面板均已是最新版本', 'success');
+        showNotification('CPA 与 CPAMP 均已是最新版本', 'success');
       }
     } finally {
       setChecking(false);
     }
   }, [fetchStatus, showNotification]);
 
-  const handleApply = useCallback(
-    async (target: 'cpa' | 'panel') => {
+  const applyUpdate = useCallback(
+    async (target: 'cpa' | 'panel' | 'all') => {
       const label =
         target === 'cpa'
-          ? 'CPA 核心服务（重启约 1 秒，会清空内存会话亲和）'
-          : '定制前端面板（零断流热替换）';
+          ? 'CPA 核心网关（短重启约 2 秒，会清空内存会话亲和）'
+          : target === 'panel'
+            ? 'CPAMP 面板与服务（后台有新版时一并升级，不中断模型对话）'
+            : 'CPA 核心网关 + CPAMP 面板与服务';
       if (!window.confirm(`确认立即更新 ${label}？`)) {
         return;
       }
       setSubmitting(target);
       try {
         await apiClient.post('/hub-update/apply', { target });
-        showNotification(`已触发 ${target.toUpperCase()} 升级，正在后台校验并替换...`, 'info');
+        showNotification('已触发后台升级，正在校验 SHA-256 并原子替换...', 'info');
         setStatus((prev) =>
-          prev ? { ...prev, job: { state: 'running', target, message: `正在升级 ${target}...` } } : prev
+          prev
+            ? { ...prev, job: { state: 'running', target, message: `正在升级 ${target}...` } }
+            : prev
         );
         startPolling(target);
       } catch (error: unknown) {
@@ -149,87 +173,257 @@ export function HubUpdateControl({ connectionStatus, refreshSignal }: HubUpdateC
     [showNotification, startPolling]
   );
 
-  if (!status || !status.enabled) {
-    return null;
-  }
+  return { status, checking, submitting, checkNow, applyUpdate };
+}
+
+export interface HubSystemOverviewCardProps {
+  heading: string;
+  cpaBase: string;
+  apiVersion: string;
+  managerVersion: string;
+  managerTargetVersion?: string;
+  buildTimeDisplay: string;
+  connectionStatus: ConnectionStatus;
+  hub: UseHubUpdateResult;
+}
+
+export function HubSystemOverviewCard({
+  heading,
+  cpaBase,
+  apiVersion,
+  managerVersion,
+  managerTargetVersion,
+  buildTimeDisplay,
+  connectionStatus,
+  hub,
+}: HubSystemOverviewCardProps) {
+  const { status, checking, submitting, checkNow, applyUpdate } = hub;
+  if (!status || !status.enabled) return null;
 
   const running = status.job.state === 'running' || submitting !== null;
+  const cpaBusy =
+    submitting === 'cpa' ||
+    submitting === 'all' ||
+    (status.job.state === 'running' && (status.job.target === 'cpa' || status.job.target === 'all'));
+  const cpampBusy =
+    submitting === 'panel' ||
+    submitting === 'all' ||
+    (status.job.state === 'running' &&
+      (status.job.target === 'panel' || status.job.target === 'all'));
+
+  const cpaInstalled = status.cpa.installed || apiVersion || 'unknown';
+  const cpaLatest = status.cpa.latest;
+  const cpaHasUpdate = status.cpa.update_available;
+
+  // Unify CPAMP backend binary + custom OLED panel into a single component tile.
+  const panelUpstreamVer = extractCpampUpstreamVersion(status.panel.latest || status.panel.installed);
+  const cpampCurrentVer = normalizeShortVersion(managerVersion) || status.panel.installed || 'unknown';
+  const cpampTargetVer =
+    normalizeShortVersion(managerTargetVersion || '') || panelUpstreamVer || status.panel.latest;
+  const backendBehind =
+    Boolean(cpampTargetVer && cpampCurrentVer) &&
+    (compareVersions(cpampTargetVer, cpampCurrentVer) ?? 0) > 0;
+  const cpampHasUpdate = status.panel.update_available || backendBehind;
+
+  const anyUpdateAvailable = cpaHasUpdate || cpampHasUpdate;
+  const allTarget: 'cpa' | 'panel' | 'all' =
+    cpaHasUpdate && cpampHasUpdate ? 'all' : cpaHasUpdate ? 'cpa' : 'panel';
+
+  const repoUrl = `https://github.com/${status.repo}`;
+  const cpaReleaseUrl =
+    status.cpa.release_url || (cpaInstalled ? `${repoUrl}/releases/tag/${cpaInstalled}` : '');
+  const panelReleaseUrl =
+    status.panel.release_url ||
+    (status.panel.installed ? `${repoUrl}/releases/tag/${status.panel.installed}` : '');
+
+  const jobMessage =
+    status.job.state !== 'idle' && status.job.message ? status.job.message : '';
 
   return (
-    <div
-      style={{
-        marginTop: 12,
-        padding: '10px 12px',
-        borderRadius: 10,
-        border: '1px solid var(--app-border)',
-        background: 'var(--app-surface-muted)',
-        display: 'flex',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 10,
-        fontSize: 12,
-      }}
-    >
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
-        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Hub 一键更新</span>
-        <span style={{ color: 'var(--text-secondary)' }}>
-          CPA: <code>{status.cpa.installed || 'unknown'}</code>
-          {status.cpa.latest ? ` → ${status.cpa.latest}` : ''}
-          {status.cpa.update_available ? ' · 有新版' : ' · 最新'}
-        </span>
-        <span style={{ color: 'var(--text-secondary)' }}>
-          面板: <code>{status.panel.installed || 'builtin'}</code>
-          {status.panel.latest ? ` → ${status.panel.latest}` : ''}
-          {status.panel.update_available ? ' · 有新版' : ' · 最新'}
-        </span>
-        {status.job.state !== 'idle' && status.job.message && (
-          <span
-            style={{
-              color:
-                status.job.state === 'failed'
-                  ? '#ef4444'
-                  : status.job.state === 'succeeded'
-                    ? '#10b981'
-                    : '#f59e0b',
-            }}
+    <div className={styles.overview}>
+      <div className={styles.head}>
+        <h2 className={styles.heading}>{heading}</h2>
+        <div className={styles.headActions}>
+          <button
+            type="button"
+            className={styles.btnCheck}
+            disabled={checking || running}
+            onClick={() => void checkNow()}
+            title={`检查 ${status.repo} 最新 Release`}
           >
-            [{status.job.state}] {status.job.message}
-          </span>
-        )}
+            <IconRefreshCw size={12} />
+            {checking ? '检查中...' : anyUpdateAvailable ? '检查' : '检查新版'}
+          </button>
+          {anyUpdateAvailable && !running && (
+            <button
+              type="button"
+              className={styles.btnPrimary}
+              onClick={() => void applyUpdate(allTarget)}
+            >
+              一键更新
+            </button>
+          )}
+          {running && <span className={styles.pillBusy}>正在升级...</span>}
+        </div>
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          loading={checking}
-          disabled={running}
-          onClick={() => void handleCheck()}
-          title="检查 toRolex/CLIProxyAPI 最新 Release"
+
+      <div className={styles.grid}>
+        {/* Tile 1: CPA Core Gateway */}
+        <div
+          className={`${styles.tile} ${cpaBusy ? styles.tileBusy : cpaHasUpdate ? styles.tileUpdate : ''}`}
         >
-          {!checking && <IconRefreshCw size={12} />} 检查新版
-        </Button>
-        <Button
-          type="button"
-          variant={status.cpa.update_available ? 'primary' : 'secondary'}
-          size="xs"
-          loading={submitting === 'cpa' || (running && status.job.target === 'cpa')}
-          disabled={running || !status.cpa.latest}
-          onClick={() => void handleApply('cpa')}
+          <div className={styles.tileTop}>
+            <span className={styles.tileLabel}>CPA 核心网关</span>
+            {cpaBusy ? (
+              <span className={styles.pillBusy}>升级中</span>
+            ) : cpaHasUpdate ? (
+              <button
+                type="button"
+                className={styles.btnTileUp}
+                disabled={running}
+                onClick={() => void applyUpdate('cpa')}
+              >
+                升至 {cpaLatest}
+              </button>
+            ) : (
+              <span className={styles.pillOk}>最新</span>
+            )}
+          </div>
+          <div className={styles.tileValueRow}>
+            {cpaReleaseUrl ? (
+              <a
+                className={styles.tileLink}
+                href={cpaReleaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={cpaInstalled}
+              >
+                <span className={styles.tileValue}>{cpaInstalled}</span>
+                <IconExternalLink size={12} />
+              </a>
+            ) : (
+              <span className={styles.tileValue} title={cpaInstalled}>
+                {cpaInstalled}
+              </span>
+            )}
+            {cpaHasUpdate && cpaLatest && <span className={styles.tileTarget}>→ {cpaLatest}</span>}
+          </div>
+          <div className={styles.tileFooter}>
+            <span>:8317 · 短重启</span>
+            <span title={buildTimeDisplay}>构建 {buildTimeDisplay}</span>
+          </div>
+        </div>
+
+        {/* Tile 2: Unified CPAMP Backend + Custom OLED Panel */}
+        <div
+          className={`${styles.tile} ${cpampBusy ? styles.tileBusy : cpampHasUpdate ? styles.tileUpdate : ''}`}
         >
-          {status.cpa.update_available ? `更新 CPA (${status.cpa.latest})` : '重装/更新 CPA'}
-        </Button>
-        <Button
-          type="button"
-          variant={status.panel.update_available ? 'primary' : 'secondary'}
-          size="xs"
-          loading={submitting === 'panel' || (running && status.job.target === 'panel')}
-          disabled={running || !status.panel.latest}
-          onClick={() => void handleApply('panel')}
-        >
-          {status.panel.update_available ? `更新面板 (${status.panel.latest})` : '重装/更新面板'}
-        </Button>
+          <div className={styles.tileTop}>
+            <span className={styles.tileLabel}>CPAMP 面板与服务</span>
+            {cpampBusy ? (
+              <span className={styles.pillBusy}>升级中</span>
+            ) : cpampHasUpdate ? (
+              <button
+                type="button"
+                className={styles.btnTileUp}
+                disabled={running}
+                onClick={() => void applyUpdate('panel')}
+              >
+                升至 {cpampTargetVer}
+              </button>
+            ) : (
+              <span className={styles.pillOk}>最新</span>
+            )}
+          </div>
+          <div className={styles.tileValueRow}>
+            {panelReleaseUrl ? (
+              <a
+                className={styles.tileLink}
+                href={panelReleaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`${cpampCurrentVer} (${status.panel.installed || 'custom'})`}
+              >
+                <span className={styles.tileValue}>{cpampCurrentVer}</span>
+                <IconExternalLink size={12} />
+              </a>
+            ) : (
+              <span className={styles.tileValue}>{cpampCurrentVer}</span>
+            )}
+            {cpampHasUpdate && cpampTargetVer && (
+              <span className={styles.tileTarget}>→ {cpampTargetVer}</span>
+            )}
+          </div>
+          <div className={styles.tileFooter}>
+            <span>{cpampBusy ? '校验 SHA-256 中...' : ':18317 · 不中断对话'}</span>
+            <span>后台 + OLED</span>
+          </div>
+        </div>
+
+        {/* Tile 3: CPA Base */}
+        <div className={styles.tile}>
+          <div className={styles.tileTop}>
+            <span className={styles.tileLabel}>CPA Base</span>
+            <span
+              className={
+                connectionStatus === 'connected' ? styles.pillOnline : styles.pillOffline
+              }
+            >
+              <span className={styles.dot} />
+              {connectionStatus === 'connected' ? '在线' : '离线'}
+            </span>
+          </div>
+          <div className={styles.tileValueRow}>
+            <span className={styles.tileValue} title={cpaBase || '-'}>
+              {cpaBase || '-'}
+            </span>
+          </div>
+          <div className={styles.tileFooter}>
+            <span>Codex WS 101</span>
+            <span>本地网关</span>
+          </div>
+        </div>
+
+        {/* Tile 4: Upstream Auto-Sync */}
+        <div className={styles.tile}>
+          <div className={styles.tileTop}>
+            <span className={styles.tileLabel}>上游自动同步</span>
+            <span className={styles.tileLabel}>每日 03:00 UTC</span>
+          </div>
+          <div className={styles.tileValueRow}>
+            <a
+              className={styles.tileLink}
+              href={`${repoUrl}/releases`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={status.repo}
+            >
+              <span className={styles.tileValue}>{status.repo}</span>
+              <IconExternalLink size={12} />
+            </a>
+          </div>
+          <div className={styles.tileFooter}>
+            {jobMessage ? (
+              <span
+                className={`${styles.jobNote} ${
+                  status.job.state === 'failed'
+                    ? styles.jobNoteError
+                    : status.job.state === 'succeeded'
+                      ? styles.jobNoteOk
+                      : ''
+                }`}
+                title={jobMessage}
+              >
+                {jobMessage}
+              </span>
+            ) : (
+              <>
+                <span>Actions 双分支打包</span>
+                <span>手动触发升级</span>
+              </>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

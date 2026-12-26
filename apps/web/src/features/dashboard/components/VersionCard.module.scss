@@ -9,6 +9,8 @@
 }
 
 .section {
+  display: flex;
+  flex-direction: column;
   background: var(--glass-bg);
   backdrop-filter: var(--glass-backdrop-filter);
   border: 1px solid var(--glass-border);
@@ -39,7 +41,12 @@
 }
 
 .healthGrid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: 1;
+
+  .healthItem {
+    min-height: 92px;
+  }
 }
 
 .item,

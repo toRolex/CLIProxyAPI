@@ -23,7 +23,10 @@ import { readApiLatestVersion, readManagerStableVersion } from '@/features/syste
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
 import { useManagerUpdates } from '@/features/system/ManagerUpdates';
 import { buildDashboardVersionReleaseURL } from '@/features/dashboard/versionReleaseLinks';
-import { HubUpdateControl } from '@/features/quotaForecast/HubUpdateControl';
+import {
+  HubSystemOverviewCard,
+  useHubUpdateStatus,
+} from '@/features/quotaForecast/HubUpdateControl';
 import styles from './VersionCard.module.scss';
 
 interface VersionCardProps {
@@ -151,6 +154,7 @@ export function VersionCard({
   const showNotification = useNotificationStore((state) => state.showNotification);
   const updates = useManagerUpdates();
   const managerVersion = updates.status?.current_version || appVersion;
+  const hubUpdate = useHubUpdateStatus(connectionStatus, refreshSignal);
   const featureAvailability = usePanelFeatureAvailability();
   const externalManagerUpdateFallback =
     featureAvailability.panelHostConfirmed &&
@@ -473,117 +477,135 @@ export function VersionCard({
 
   const healthItems = [usageState, collectorState, queueState, errorLogState];
 
+  const hubOverviewEnabled = Boolean(hubUpdate.status?.enabled);
+
   return (
     <div className={styles.container}>
       <section className={styles.section}>
-        <h2 className={styles.heading}>{t('dashboard.system_overview')}</h2>
-        <div className={`${styles.grid} ${styles.systemGrid}`}>
-          <div className={styles.item}>
-            <div className={styles.icon}>
-              <IconSettings size={18} />
-            </div>
-            <div className={styles.content}>
-              <div className={styles.versionHeader}>
-                <div
-                  className={styles.label}
-                  title={t(
-                    updates.status?.current_version
-                      ? 'manager_updates.server_version'
-                      : 'dashboard.app_version'
-                  )}
-                >
-                  {t('title.abbr')}
+        {hubOverviewEnabled ? (
+          <HubSystemOverviewCard
+            heading={t('dashboard.system_overview')}
+            cpaBase={cpaBase}
+            apiVersion={apiVersion}
+            managerVersion={managerVersion}
+            managerTargetVersion={
+              managerUpdateAvailable ? updates.status?.target?.release.version : undefined
+            }
+            buildTimeDisplay={buildTimeDisplay}
+            connectionStatus={connectionStatus}
+            hub={hubUpdate}
+          />
+        ) : (
+          <>
+            <h2 className={styles.heading}>{t('dashboard.system_overview')}</h2>
+            <div className={`${styles.grid} ${styles.systemGrid}`}>
+              <div className={styles.item}>
+                <div className={styles.icon}>
+                  <IconSettings size={18} />
                 </div>
-                {externalManagerUpdateFallback && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    iconOnly
-                    className={styles.versionAction}
-                    onClick={() => void handleExternalManagerCheck()}
-                    loading={checkingManagerVersion}
-                    title={t('system_info.version_check_button')}
-                    aria-label={t('system_info.version_check_button')}
-                  >
-                    {!checkingManagerVersion && <IconRefreshCw size={14} />}
-                  </Button>
-                )}
-                {managerUpdateAvailable && (
-                  <Link
-                    to="/system/updates"
-                    className={`${styles.badge} ${styles.managerUpdateBadge}`}
-                    title={t('manager_updates.view_version', {
-                      version: updates.status?.target?.release.version,
-                    })}
-                    aria-label={t('manager_updates.view_version', {
-                      version: updates.status?.target?.release.version,
-                    })}
-                  >
-                    {t('manager_updates.available_badge')}
-                    <IconChevronRight size={12} aria-hidden="true" />
-                  </Link>
-                )}
+                <div className={styles.content}>
+                  <div className={styles.versionHeader}>
+                    <div
+                      className={styles.label}
+                      title={t(
+                        updates.status?.current_version
+                          ? 'manager_updates.server_version'
+                          : 'dashboard.app_version'
+                      )}
+                    >
+                      {t('title.abbr')}
+                    </div>
+                    {externalManagerUpdateFallback && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        iconOnly
+                        className={styles.versionAction}
+                        onClick={() => void handleExternalManagerCheck()}
+                        loading={checkingManagerVersion}
+                        title={t('system_info.version_check_button')}
+                        aria-label={t('system_info.version_check_button')}
+                      >
+                        {!checkingManagerVersion && <IconRefreshCw size={14} />}
+                      </Button>
+                    )}
+                    {managerUpdateAvailable && (
+                      <Link
+                        to="/system/updates"
+                        className={`${styles.badge} ${styles.managerUpdateBadge}`}
+                        title={t('manager_updates.view_version', {
+                          version: updates.status?.target?.release.version,
+                        })}
+                        aria-label={t('manager_updates.view_version', {
+                          version: updates.status?.target?.release.version,
+                        })}
+                      >
+                        {t('manager_updates.available_badge')}
+                        <IconChevronRight size={12} aria-hidden="true" />
+                      </Link>
+                    )}
+                  </div>
+                  <div className={styles.valueWrap}>
+                    {renderVersionValue(
+                      managerVersion || t('dashboard.version_unknown'),
+                      appReleaseUrl
+                    )}
+                    {renderBadgeValue(externalBadge)}
+                  </div>
+                </div>
               </div>
-              <div className={styles.valueWrap}>
-                {renderVersionValue(
-                  managerVersion || t('dashboard.version_unknown'),
-                  appReleaseUrl
-                )}
-                {renderBadgeValue(externalBadge)}
-              </div>
-            </div>
-          </div>
 
-          <div className={styles.item}>
-            <div className={styles.icon}>
-              <IconSatellite size={18} />
-            </div>
-            <div className={styles.content}>
-              <div className={styles.versionHeader}>
-                <div className={styles.label}>{t('dashboard.api_version')}</div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  iconOnly
-                  className={styles.versionAction}
-                  onClick={() => void handleApiVersionCheck()}
-                  loading={checkingApiVersion}
-                  title={t('system_info.version_check_button')}
-                  aria-label={t('system_info.version_check_button')}
-                >
-                  {!checkingApiVersion && <IconRefreshCw size={14} />}
-                </Button>
+              <div className={styles.item}>
+                <div className={styles.icon}>
+                  <IconSatellite size={18} />
+                </div>
+                <div className={styles.content}>
+                  <div className={styles.versionHeader}>
+                    <div className={styles.label}>{t('dashboard.api_version')}</div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      iconOnly
+                      className={styles.versionAction}
+                      onClick={() => void handleApiVersionCheck()}
+                      loading={checkingApiVersion}
+                      title={t('system_info.version_check_button')}
+                      aria-label={t('system_info.version_check_button')}
+                    >
+                      {!checkingApiVersion && <IconRefreshCw size={14} />}
+                    </Button>
+                  </div>
+                  <div className={styles.valueWrap}>
+                    {renderVersionValue(apiVersion || t('dashboard.version_unknown'), apiReleaseUrl)}
+                    {renderBadgeValue(apiBadge)}
+                  </div>
+                </div>
               </div>
-              <div className={styles.valueWrap}>
-                {renderVersionValue(apiVersion || t('dashboard.version_unknown'), apiReleaseUrl)}
-                {renderBadgeValue(apiBadge)}
+
+              <div className={styles.item}>
+                <div className={styles.icon}>
+                  <IconTimer size={18} />
+                </div>
+                <div className={styles.content}>
+                  <div className={styles.label}>{t('dashboard.build_time')}</div>
+                  <div className={styles.value}>{buildTimeDisplay}</div>
+                </div>
+              </div>
+
+              <div className={styles.item}>
+                <div className={styles.icon}>
+                  <IconExternalLink size={18} />
+                </div>
+                <div className={styles.content}>
+                  <div className={styles.label}>{t('dashboard.cpa_base')}</div>
+                  <div className={styles.value}>{cpaBase || '-'}</div>
+                </div>
               </div>
             </div>
-          </div>
-
-          <div className={styles.item}>
-            <div className={styles.icon}>
-              <IconTimer size={18} />
-            </div>
-            <div className={styles.content}>
-              <div className={styles.label}>{t('dashboard.build_time')}</div>
-              <div className={styles.value}>{buildTimeDisplay}</div>
-            </div>
-          </div>
-
-          <div className={styles.item}>
-            <div className={styles.icon}>
-              <IconExternalLink size={18} />
-            </div>
-            <div className={styles.content}>
-              <div className={styles.label}>{t('dashboard.cpa_base')}</div>
-              <div className={styles.value}>{cpaBase || '-'}</div>
-            </div>
-          </div>
-        </div>
-        <HubUpdateControl connectionStatus={connectionStatus} refreshSignal={refreshSignal} />
+          </>
+        )}
       </section>
 
       <section className={styles.section}>
