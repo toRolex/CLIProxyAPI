@@ -244,23 +244,34 @@ export const resolveAccountBurnRate = (
     : 0;
 };
 
-const evaluateAccountPastRemaining = (
+const prepareSortedHistoryWithNow = (
   account: ForecastAccount,
-  timeMs: number,
-  nowMs: number,
-  burnRatePerHour: number
-): number => {
+  nowMs: number
+): ObservedQuotaPoint[] => {
   const current = clampPercent(account.remaining7d);
   const points = (account.historyPoints ?? [])
     .filter((pt) => Number.isFinite(pt.timestampMs) && Number.isFinite(pt.remainingPercent))
     .sort((a, b) => a.timestampMs - b.timestampMs);
 
-  if (points.length > 0) {
+  if (points.length === 0) return [];
+  if (points[points.length - 1]!.timestampMs < nowMs - 60_000) {
+    return [...points, { timestampMs: nowMs, remainingPercent: current }];
+  }
+  return points;
+};
+
+const evaluateAccountPastRemaining = (
+  account: ForecastAccount,
+  timeMs: number,
+  nowMs: number,
+  burnRatePerHour: number,
+  preSortedWithNow?: readonly ObservedQuotaPoint[]
+): number => {
+  const current = clampPercent(account.remaining7d);
+  const withNow = preSortedWithNow ?? prepareSortedHistoryWithNow(account, nowMs);
+
+  if (withNow.length > 0) {
     if (timeMs >= nowMs) return current;
-    const withNow: ObservedQuotaPoint[] =
-      points[points.length - 1]!.timestampMs < nowMs - 60_000
-        ? [...points, { timestampMs: nowMs, remainingPercent: current }]
-        : points;
 
     if (timeMs <= withNow[0]!.timestampMs) {
       const first = withNow[0]!;
@@ -273,23 +284,33 @@ const evaluateAccountPastRemaining = (
       return clampPercent(first.remainingPercent);
     }
 
-    for (let i = 1; i < withNow.length; i += 1) {
-      const prev = withNow[i - 1]!;
-      const next = withNow[i]!;
-      if (timeMs <= next.timestampMs) {
-        const span = next.timestampMs - prev.timestampMs;
-        if (span <= 0) return clampPercent(next.remainingPercent);
-        // Preserve sharp upward reset jumps instead of drawing a diagonal ramp up.
-        if (next.remainingPercent - prev.remainingPercent > 20) {
-          return timeMs < next.timestampMs - 60_000
-            ? clampPercent(prev.remainingPercent)
-            : clampPercent(next.remainingPercent);
-        }
-        const frac = (timeMs - prev.timestampMs) / span;
-        return clampPercent(
-          prev.remainingPercent + frac * (next.remainingPercent - prev.remainingPercent)
-        );
+    // Binary search for the smallest index >= 1 with withNow[idx].timestampMs >= timeMs.
+    let lo = 1;
+    let hi = withNow.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (withNow[mid]!.timestampMs < timeMs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
       }
+    }
+
+    const next = withNow[lo]!;
+    if (timeMs <= next.timestampMs) {
+      const prev = withNow[lo - 1]!;
+      const span = next.timestampMs - prev.timestampMs;
+      if (span <= 0) return clampPercent(next.remainingPercent);
+      // Preserve sharp upward reset jumps instead of drawing a diagonal ramp up.
+      if (next.remainingPercent - prev.remainingPercent > 20) {
+        return timeMs < next.timestampMs - 60_000
+          ? clampPercent(prev.remainingPercent)
+          : clampPercent(next.remainingPercent);
+      }
+      const frac = (timeMs - prev.timestampMs) / span;
+      return clampPercent(
+        prev.remainingPercent + frac * (next.remainingPercent - prev.remainingPercent)
+      );
     }
     return current;
   }
@@ -482,8 +503,10 @@ export function buildProviderPoolForecast(
   const pastTimestamps = Array.from(pastTimestampsSet).sort((a, b) => a - b);
 
   const pastTracesByAccount = new Map<string, CurvePoint[]>();
+  const sortedHistoryByAccount = new Map<string, ObservedQuotaPoint[]>();
   for (const acc of activeAccounts) {
     pastTracesByAccount.set(acc.id, []);
+    sortedHistoryByAccount.set(acc.id, prepareSortedHistoryWithNow(acc, nowMs));
   }
 
   const pastCurve: CurvePoint[] = [];
@@ -496,7 +519,8 @@ export function buildProviderPoolForecast(
         acc,
         ts,
         nowMs,
-        perAccountBurnRates.get(acc.id) ?? 0
+        perAccountBurnRates.get(acc.id) ?? 0,
+        sortedHistoryByAccount.get(acc.id)
       );
       sumRemaining += rem;
       pastTracesByAccount.get(acc.id)!.push({

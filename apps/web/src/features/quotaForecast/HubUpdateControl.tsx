@@ -106,7 +106,7 @@ export function useHubUpdateStatus(
           showNotification('升级状态轮询超时，请稍后手动刷新确认', 'warning');
           return;
         }
-        void fetchStatus(true).then((next) => {
+        void fetchStatus(false).then((next) => {
           if (!next) return;
           if (next.job.state === 'succeeded') {
             stopPolling();

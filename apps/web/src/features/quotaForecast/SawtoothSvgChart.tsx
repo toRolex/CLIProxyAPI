@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { CurvePoint, ProviderPoolForecast } from './forecastEngine';
 import styles from './QuotaForecastPage.module.scss';
 
@@ -65,20 +65,34 @@ const evaluateCurveAtHour = (
     return null;
   }
 
-  for (let i = 1; i < points.length; i += 1) {
-    const prev = points[i - 1]!;
-    const curr = points[i]!;
-    if (hour <= curr.timeHours + 1e-6) {
-      const span = curr.timeHours - prev.timeHours;
-      if (span <= 1e-6) {
-        return mode === 'remaining' ? curr.remainingPercent : curr.drainRatePerHour;
-      }
-      const frac = Math.max(0, Math.min(1, (hour - prev.timeHours) / span));
-      if (mode === 'remaining') {
-        return prev.remainingPercent + frac * (curr.remainingPercent - prev.remainingPercent);
-      }
-      return prev.drainRatePerHour;
+  if (points.length === 1) {
+    const only = points[0]!;
+    return mode === 'remaining' ? only.remainingPercent : only.drainRatePerHour;
+  }
+
+  let lo = 1;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (points[mid]!.timeHours < hour - 1e-6) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
     }
+  }
+
+  const curr = points[lo]!;
+  if (hour <= curr.timeHours + 1e-6) {
+    const prev = points[lo - 1]!;
+    const span = curr.timeHours - prev.timeHours;
+    if (span <= 1e-6) {
+      return mode === 'remaining' ? curr.remainingPercent : curr.drainRatePerHour;
+    }
+    const frac = Math.max(0, Math.min(1, (hour - prev.timeHours) / span));
+    if (mode === 'remaining') {
+      return prev.remainingPercent + frac * (curr.remainingPercent - prev.remainingPercent);
+    }
+    return prev.drainRatePerHour;
   }
   const last = points[points.length - 1]!;
   return mode === 'remaining' ? last.remainingPercent : last.drainRatePerHour;
@@ -165,8 +179,19 @@ export function SawtoothSvgChart({
 }: SawtoothSvgChartProps) {
   const uid = useId().replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
+  const pendingHoverHourRef = useRef<number | null>(null);
   const [hoverHour, setHoverHour] = useState<number | null>(null);
   const [pinnedHour, setPinnedHour] = useState<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (hoverRafRef.current !== null) {
+        window.cancelAnimationFrame(hoverRafRef.current);
+      }
+    },
+    []
+  );
 
   const spanHours = Math.max(12, windowEndHours - windowStartHours);
   const xOf = (hour: number) => PAD.left + ((hour - windowStartHours) / spanHours) * PLOT_W;
@@ -199,6 +224,59 @@ export function SawtoothSvgChart({
     () => clipCurveToWindow(forecast.futureCurve, windowStartHours, windowEndHours, mode, forecast.nowMs),
     [forecast.futureCurve, forecast.nowMs, mode, windowEndHours, windowStartHours]
   );
+
+  // Memoize all static SVG path strings so 120Hz hover crosshair updates never recompute curve geometry.
+  const memoizedPaths = useMemo(() => {
+    const xFn = (hour: number) => PAD.left + ((hour - windowStartHours) / spanHours) * PLOT_W;
+    const yFn = (value: number) => {
+      const clamped = Math.max(0, Math.min(yMax, value));
+      return PAD.top + PLOT_H - (clamped / yMax) * PLOT_H;
+    };
+
+    const pastArea = clippedPast.length >= 2 ? buildAreaPath(clippedPast, xFn, yFn, mode) : '';
+    const pastLine = clippedPast.length >= 2 ? buildPolylinePath(clippedPast, xFn, yFn, mode) : '';
+    const futureArea = clippedFuture.length >= 2 ? buildAreaPath(clippedFuture, xFn, yFn, mode) : '';
+    const futureLine = clippedFuture.length >= 2 ? buildPolylinePath(clippedFuture, xFn, yFn, mode) : '';
+
+    const accountOverlays = showAccounts
+      ? forecast.accountTraces.map((trace, idx) => {
+          const tracePast = clipCurveToWindow(
+            trace.pastCurve,
+            windowStartHours,
+            windowEndHours,
+            mode,
+            forecast.nowMs
+          );
+          const traceFuture = clipCurveToWindow(
+            trace.futureCurve,
+            windowStartHours,
+            windowEndHours,
+            mode,
+            forecast.nowMs
+          );
+          return {
+            accountId: trace.accountId,
+            opacity: ACCOUNT_OVERLAY_OPACITIES[idx % ACCOUNT_OVERLAY_OPACITIES.length]!,
+            pastLine: tracePast.length >= 2 ? buildPolylinePath(tracePast, xFn, yFn, mode) : '',
+            futureLine:
+              traceFuture.length >= 2 ? buildPolylinePath(traceFuture, xFn, yFn, mode) : '',
+          };
+        })
+      : [];
+
+    return { pastArea, pastLine, futureArea, futureLine, accountOverlays };
+  }, [
+    clippedFuture,
+    clippedPast,
+    forecast.accountTraces,
+    forecast.nowMs,
+    mode,
+    showAccounts,
+    spanHours,
+    windowEndHours,
+    windowStartHours,
+    yMax,
+  ]);
 
   const yTicks = useMemo(() => {
     if (mode === 'remaining') {
@@ -292,7 +370,23 @@ export function SawtoothSvgChart({
 
   const handleMouseMove = (event: MouseEvent<SVGSVGElement>) => {
     const h = resolveHourFromPointer(event);
-    if (h !== null) setHoverHour(h);
+    if (h === null) return;
+    pendingHoverHourRef.current = h;
+    if (hoverRafRef.current === null) {
+      hoverRafRef.current = window.requestAnimationFrame(() => {
+        hoverRafRef.current = null;
+        setHoverHour(pendingHoverHourRef.current);
+      });
+    }
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverRafRef.current !== null) {
+      window.cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = null;
+    }
+    pendingHoverHourRef.current = null;
+    setHoverHour(null);
   };
 
   const handleClick = (event: MouseEvent<SVGSVGElement>) => {
@@ -355,7 +449,7 @@ export function SawtoothSvgChart({
         role="img"
         aria-label={`${forecast.label} quota forecast`}
         onMouseMove={handleMouseMove}
-        onMouseLeave={() => setHoverHour(null)}
+        onMouseLeave={handleMouseLeave}
         onClick={handleClick}
       >
         <defs>
@@ -417,65 +511,41 @@ export function SawtoothSvgChart({
 
         {/* Clipped curves & fills */}
         <g clipPath={`url(#${plotClipId})`}>
-          {clippedPast.length >= 2 && (
-            <path
-              d={buildAreaPath(clippedPast, xOf, yOf, mode)}
-              fill={`url(#${pastGradId})`}
-            />
+          {memoizedPaths.pastArea && (
+            <path d={memoizedPaths.pastArea} fill={`url(#${pastGradId})`} />
           )}
-          {clippedFuture.length >= 2 && (
-            <path
-              d={buildAreaPath(clippedFuture, xOf, yOf, mode)}
-              fill={`url(#${futureGradId})`}
-            />
+          {memoizedPaths.futureArea && (
+            <path d={memoizedPaths.futureArea} fill={`url(#${futureGradId})`} />
           )}
 
           {/* Optional per-account dashed overlays */}
-          {showAccounts &&
-            forecast.accountTraces.map((trace, idx) => {
-              const opacity = ACCOUNT_OVERLAY_OPACITIES[idx % ACCOUNT_OVERLAY_OPACITIES.length]!;
-              const tracePast = clipCurveToWindow(
-                trace.pastCurve,
-                windowStartHours,
-                windowEndHours,
-                mode,
-                forecast.nowMs
-              );
-              const traceFuture = clipCurveToWindow(
-                trace.futureCurve,
-                windowStartHours,
-                windowEndHours,
-                mode,
-                forecast.nowMs
-              );
-              return (
-                <g key={trace.accountId} opacity={opacity}>
-                  {tracePast.length >= 2 && (
-                    <path
-                      d={buildPolylinePath(tracePast, xOf, yOf, mode)}
-                      fill="none"
-                      stroke={forecast.color}
-                      strokeWidth="1.25"
-                      strokeDasharray="3 3"
-                    />
-                  )}
-                  {traceFuture.length >= 2 && (
-                    <path
-                      d={buildPolylinePath(traceFuture, xOf, yOf, mode)}
-                      fill="none"
-                      stroke={forecast.color}
-                      strokeWidth="1.25"
-                      strokeDasharray="2 4"
-                    />
-                  )}
-                </g>
-              );
-            })}
+          {memoizedPaths.accountOverlays.map((overlay) => (
+            <g key={overlay.accountId} opacity={overlay.opacity}>
+              {overlay.pastLine && (
+                <path
+                  d={overlay.pastLine}
+                  fill="none"
+                  stroke={forecast.color}
+                  strokeWidth="1.25"
+                  strokeDasharray="3 3"
+                />
+              )}
+              {overlay.futureLine && (
+                <path
+                  d={overlay.futureLine}
+                  fill="none"
+                  stroke={forecast.color}
+                  strokeWidth="1.25"
+                  strokeDasharray="2 4"
+                />
+              )}
+            </g>
+          ))}
 
           {/* Primary solid recorded curve */}
-          {clippedPast.length >= 2 && (
+          {memoizedPaths.pastLine && (
             <path
-              d={buildPolylinePath(clippedPast, xOf, yOf, mode)}
+              d={memoizedPaths.pastLine}
               fill="none"
               stroke={forecast.color}
               strokeWidth="2.2"
@@ -485,9 +555,9 @@ export function SawtoothSvgChart({
           )}
 
           {/* Primary dashed projected sawtooth curve */}
-          {clippedFuture.length >= 2 && (
+          {memoizedPaths.futureLine && (
             <path
-              d={buildPolylinePath(clippedFuture, xOf, yOf, mode)}
+              d={memoizedPaths.futureLine}
               fill="none"
               stroke={forecast.color}
               strokeWidth="2.1"

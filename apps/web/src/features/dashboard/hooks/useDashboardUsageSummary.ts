@@ -98,9 +98,19 @@ export function useDashboardUsageSummary(): UseDashboardUsageSummaryReturn {
       return;
     }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void refresh();
     }, REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [enabled, refresh]);
 
   return useMemo(

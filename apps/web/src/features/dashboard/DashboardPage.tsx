@@ -226,15 +226,34 @@ function DashboardPageContent({ useApiBaseAsCpaBase }: { useApiBaseAsCpaBase: bo
     if (connectionStatus === 'connected') {
       setLoading(true);
       try {
+        const cachedCfg = useConfigStore.getState().config;
+        const hasEmbeddedProviders =
+          cachedCfg !== null &&
+          Array.isArray(cachedCfg.geminiApiKeys) &&
+          Array.isArray(cachedCfg.codexApiKeys) &&
+          Array.isArray(cachedCfg.claudeApiKeys);
+
         const [keysRes, filesRes, geminiRes, codexRes, xaiRes, claudeRes, openaiRes] =
           await Promise.allSettled([
-            apiKeysApi.list(),
+            hasEmbeddedProviders && Array.isArray(cachedCfg.apiKeys)
+              ? Promise.resolve(cachedCfg.apiKeys)
+              : apiKeysApi.list(),
             authFilesApi.list(),
-            providersApi.getGeminiKeys(),
-            providersApi.getCodexConfigs(),
-            providersApi.getXAIConfigs(),
-            providersApi.getClaudeConfigs(),
-            providersApi.getOpenAIProviders(),
+            hasEmbeddedProviders
+              ? Promise.resolve(cachedCfg.geminiApiKeys ?? [])
+              : providersApi.getGeminiKeys(),
+            hasEmbeddedProviders
+              ? Promise.resolve(cachedCfg.codexApiKeys ?? [])
+              : providersApi.getCodexConfigs(),
+            hasEmbeddedProviders
+              ? Promise.resolve(cachedCfg.xaiApiKeys ?? [])
+              : providersApi.getXAIConfigs(),
+            hasEmbeddedProviders
+              ? Promise.resolve(cachedCfg.claudeApiKeys ?? [])
+              : providersApi.getClaudeConfigs(),
+            hasEmbeddedProviders
+              ? Promise.resolve(cachedCfg.openaiCompatibility ?? [])
+              : providersApi.getOpenAIProviders(),
           ]);
 
         if (requestId !== statsRequestId.current) return;
@@ -410,9 +429,19 @@ function DashboardPageContent({ useApiBaseAsCpaBase }: { useApiBaseAsCpaBase: bo
   useEffect(() => {
     if (!usageEnabled) return;
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void refreshHealth();
     }, HEALTH_REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void refreshHealth();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [refreshHealth, usageEnabled]);
 
   useHeaderRefresh(refreshDashboard);

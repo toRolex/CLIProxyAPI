@@ -52,10 +52,7 @@ import {
 } from '@/features/plugins/pluginResources';
 import { triggerHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
-import {
-  clearQuotaForecastCache,
-  prefetchLiveQuotaDataset,
-} from '@/features/quotaForecast/quotaDataLoader';
+import { clearQuotaForecastCache } from '@/features/quotaForecast/quotaDataLoader';
 import { getDemoLogoutPath, prefixRouteBase, stripRouteBase } from '@/features/demo/demoMode';
 import { LANGUAGE_LABEL_KEYS, LANGUAGE_ORDER, STORAGE_KEY_SIDEBAR } from '@/utils/constants';
 import { isSupportedLanguage } from '@/utils/language';
@@ -244,7 +241,6 @@ function MainLayoutContent({ routeBase = '', demoMode = false }: MainLayoutProps
 
   const logout = useAuthStore((state) => state.logout);
   const connectionStatus = useAuthStore((state) => state.connectionStatus);
-  const managementKey = useAuthStore((state) => state.managementKey);
   const apiBase = useAuthStore((state) => state.apiBase);
   const supportsPlugin = useAuthStore((state) => state.supportsPlugin);
 
@@ -478,28 +474,12 @@ function MainLayoutContent({ routeBase = '', demoMode = false }: MainLayoutProps
     });
   }, [fetchConfig]);
 
-  // Background pre-warm Quota Forecast cache after login so first tab switch is 0ms instant.
+  // Clear in-memory Quota Forecast cache on disconnect (never auto-poll upstream quotas on login).
   useEffect(() => {
     if (connectionStatus !== 'connected') {
       clearQuotaForecastCache();
-      return;
     }
-    if (featureAvailability.checking) return;
-    const timer = window.setTimeout(() => {
-      prefetchLiveQuotaDataset({
-        managerServiceBase: featureAvailability.managerServiceBase,
-        managementKey,
-        requestMonitoringAvailable: featureAvailability.requestMonitoringAvailable,
-      });
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [
-    connectionStatus,
-    featureAvailability.checking,
-    featureAvailability.managerServiceBase,
-    featureAvailability.requestMonitoringAvailable,
-    managementKey,
-  ]);
+  }, [connectionStatus]);
 
   const loadPluginResources = useCallback(async () => {
     if (connectionStatus !== 'connected' || !supportsPlugin) {

@@ -194,6 +194,22 @@ export function QuotaForecastPage() {
     }, 2200);
   }, []);
 
+  const computeQuotaStoreFingerprint = useCallback(() => {
+    const store = useQuotaStore.getState();
+    const parts: string[] = [];
+    for (const [key, item] of Object.entries(store.codexQuota)) {
+      if (item?.status === 'success' && item.observedFromUsageHeaders !== true) {
+        parts.push(`cx:${key}:${item.fetchedAtMs ?? item.observedAtMs ?? 0}`);
+      }
+    }
+    for (const [key, item] of Object.entries(store.claudeQuota)) {
+      if (item?.status === 'success') {
+        parts.push(`cl:${key}:${item.fetchedAtMs ?? 0}`);
+      }
+    }
+    return parts.sort().join('|');
+  }, []);
+
   const fetchDataset = useCallback(
     async (isManual = false) => {
       if (featureAvailability.checking) return;
@@ -242,6 +258,10 @@ export function QuotaForecastPage() {
           bypassDatasetCache: storeChanged,
           t,
         });
+        if (isManual) {
+          // Absorb store updates written by this manual refresh so the effect does not refire a second load.
+          lastQuotaFingerprintRef.current = computeQuotaStoreFingerprint();
+        }
         if (mountedRef.current) {
           setDataset(result);
         }
@@ -257,6 +277,7 @@ export function QuotaForecastPage() {
       }
     },
     [
+      computeQuotaStoreFingerprint,
       dataset,
       featureAvailability.checking,
       featureAvailability.managerServiceBase,
