@@ -828,6 +828,20 @@ func (h *OpenAIAPIHandler) withImageGenerationEligibility(ctx context.Context) c
 	return handlers.WithImageGenerationEligibility(ctx, h.globalDisableImageGenerationAll())
 }
 
+func (h *OpenAIAPIHandler) imagesRequestModel(c *gin.Context, requested string) string {
+	if requested == defaultImagesToolModel && c.Request.Method == http.MethodPost &&
+		(c.Request.URL.Path == imagesGenerationsPath || c.Request.URL.Path == imagesEditsPath) &&
+		strings.TrimSpace(c.GetHeader("X-Codex-Image-Turn-Id")) != "" {
+		if cfg := h.CurrentConfig(); cfg != nil && strings.TrimSpace(cfg.CodexBuiltinImageModel) != "" {
+			return strings.TrimSpace(cfg.CodexBuiltinImageModel)
+		}
+	}
+	if model := strings.TrimSpace(requested); model != "" {
+		return strings.Clone(model)
+	}
+	return defaultImagesToolModel
+}
+
 func (h *OpenAIAPIHandler) ImagesGenerations(c *gin.Context) {
 	if h.imagesEndpointDisabledForAllCredentials() {
 		c.AbortWithStatus(http.StatusNotFound)
@@ -854,10 +868,7 @@ func (h *OpenAIAPIHandler) ImagesGenerations(c *gin.Context) {
 		return
 	}
 
-	imageModel := strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(rawJSON, "model").String()))
-	if imageModel == "" {
-		imageModel = defaultImagesToolModel
-	}
+	imageModel := h.imagesRequestModel(c, ojson.GetBytesNoCopy(rawJSON, "model").String())
 	if rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
@@ -969,10 +980,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 		return
 	}
 
-	imageModel := strings.TrimSpace(c.PostForm("model"))
-	if imageModel == "" {
-		imageModel = defaultImagesToolModel
-	}
+	imageModel := h.imagesRequestModel(c, c.PostForm("model"))
 	if rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
@@ -1145,10 +1153,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromJSON(c *gin.Context) {
 		return
 	}
 
-	imageModel := strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(rawJSON, "model").String()))
-	if imageModel == "" {
-		imageModel = defaultImagesToolModel
-	}
+	imageModel := h.imagesRequestModel(c, ojson.GetBytesNoCopy(rawJSON, "model").String())
 	if rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
