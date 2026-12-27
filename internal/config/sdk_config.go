@@ -73,6 +73,9 @@ type SDKConfig struct {
 	//     sent it and do not inject it otherwise; on /v1/images/generations and /v1/images/edits behave like "chat".
 	DisableImageGeneration DisableImageGenerationMode `yaml:"disable-image-generation" json:"disable-image-generation"`
 
+	// CodexBuiltinImageModel replaces the fixed gpt-image-2 sent by the Codex image tool.
+	CodexBuiltinImageModel string `yaml:"codex-builtin-image-model,omitempty" json:"codex-builtin-image-model,omitempty"`
+
 	// GPTImage2BaseModel sets the base (mainline) model used by the legacy hosted
 	// image_generation tool path when a Codex image request is not proxied directly
 	// through the Image API.
