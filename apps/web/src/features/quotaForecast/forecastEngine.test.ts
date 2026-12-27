@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { accountQuotaSnapshotApi, authFilesApi, monitoringAnalyticsApi } from '@/services/api';
+import { useConfigStore } from '@/stores';
 import {
   buildProviderPoolForecast,
   getProviderColor,
@@ -13,6 +15,9 @@ import {
   resolveEffectiveQuotaState,
   computeWindowedBurnRate,
   cleanWeeklyHistory,
+  clearQuotaForecastCache,
+  isCodexQuotaUnknown,
+  loadLiveQuotaDataset,
 } from './quotaDataLoader';
 
 const HOUR_MS = 3_600_000;
@@ -300,6 +305,94 @@ describe('forecastEngine', () => {
   });
 });
 
+describe('Codex quota freshness', () => {
+  const nowMs = BASE_NOW_MS;
+  const minute = 60_000;
+  const oauth = { nowMs, resetsAtMs: nowMs + HOUR_MS, requiresFreshPoll: false };
+
+  it('keeps exhausted and standby OAuth readings until reset, with a 24h fallback', () => {
+    const exhausted = { ...oauth, observedAtMs: nowMs - 93 * minute };
+    const standby = { ...oauth, observedAtMs: nowMs - 48 * HOUR_MS };
+    expect(isCodexQuotaUnknown(exhausted)).toBe(false);
+    expect(isCodexQuotaUnknown(standby)).toBe(false);
+    expect(isCodexQuotaUnknown({ ...exhausted, resetsAtMs: nowMs - 1 })).toBe(true);
+    expect(isCodexQuotaUnknown({ ...exhausted, resetsAtMs: null })).toBe(false);
+    expect(isCodexQuotaUnknown({ ...standby, resetsAtMs: null })).toBe(true);
+    expect(isCodexQuotaUnknown({ ...oauth, observedAtMs: undefined })).toBe(true);
+  });
+
+  it('requires a kid relay poll no older than 15 minutes', () => {
+    const relay = { ...oauth, requiresFreshPoll: true, observedAtMs: nowMs - 15 * minute };
+    expect(isCodexQuotaUnknown(relay)).toBe(false);
+    expect(isCodexQuotaUnknown({ ...relay, observedAtMs: relay.observedAtMs - 1 })).toBe(true);
+    expect(isCodexQuotaUnknown({ ...relay, resetsAtMs: nowMs })).toBe(true);
+  });
+
+  it.each([false, true])('forecasts both accounts after OAuth headers roll off (5h snapshot: %s)', async (hasFiveHour) => {
+    const config = useConfigStore.getState().config;
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      useConfigStore.setState({ config });
+      clearQuotaForecastCache();
+    });
+    vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+    useConfigStore.setState({ config: {
+      codexApiKeys: [{ apiKey: 'test-kid', baseUrl: 'http://localhost:8316' }],
+      claudeApiKeys: [],
+    } });
+    vi.spyOn(authFilesApi, 'list').mockResolvedValue({
+      files: [{ name: 'local.json', provider: 'codex', authIndex: 'local' }],
+    });
+    vi.spyOn(accountQuotaSnapshotApi, 'query').mockResolvedValue({
+      generated_at_ms: nowMs,
+      items: hasFiveHour ? [{
+        row_key: 'oauth:local.json:local', account_key: 'local', provider: 'codex',
+        windows: [{
+          provider_window_id: 'five-hour', window_kind: 'five_hour', window_mode: 'fixed',
+          model_scope_kind: 'all', source: 'api_query', observed_at_ms: nowMs, stale: false,
+          boundary_accuracy: 'exact', cycle_start_ms: nowMs - 3 * HOUR_MS, cycle_end_ms: nowMs + 2 * HOUR_MS,
+          duration_seconds: 18_000, remaining_percent: 45,
+        }],
+      }] : [],
+    });
+    vi.spyOn(monitoringAnalyticsApi, 'getHeaderSnapshots').mockResolvedValue({
+      generated_at_ms: nowMs, from_ms: nowMs - 14 * 24 * HOUR_MS, to_ms: nowMs, items: [],
+    });
+    vi.spyOn(monitoringAnalyticsApi, 'getAnalytics').mockResolvedValue({
+      generated_at_ms: nowMs, granularity: 'hour',
+    });
+    const reset = nowMs + 149 * HOUR_MS - 21 * minute;
+    vi.spyOn(monitoringAnalyticsApi, 'getWeeklyHistory').mockResolvedValue([
+      { auth_index: 'local', points: [
+        { timestamp_ms: nowMs - 93 * minute, remaining_percent: 0, reset_ms: reset },
+      ] },
+      { auth_index: 'relay:kid', points: [
+        { timestamp_ms: nowMs, remaining_percent: 33, reset_ms: reset + 14 * minute },
+      ] },
+    ]);
+
+    const { accounts } = await loadLiveQuotaDataset({
+      managerServiceBase: 'https://test.invalid', managementKey: undefined, requestMonitoringAvailable: true,
+    });
+    const forecast = buildProviderPoolForecast({
+      provider: 'codex', accounts, nowMs, burnWindowHours: 24, routingPolicy: 'soonest-reset-first',
+    });
+    expect(forecast.activeAccountCount).toBe(2);
+    expect(forecast.poolCapacityPercent).toBe(200);
+    expect(forecast.currentPoolRemainingPercent).toBe(33);
+    expect(accounts[0]!.remaining5h).toBe(hasFiveHour ? 45 : null);
+    expect(accounts[0]!.burnRatesByWindow?.[24]).toBeCloseTo(5.17);
+    expect(accounts[1]!.burnRatesByWindow?.[24]).toBeCloseTo(3.50);
+    expect(forecast.effectiveBurnRatePerHour).toBeCloseTo(8.67);
+    expect(forecast.poolEmptyAtHours).toBeCloseTo(3.8, 1);
+    expect(forecast.nextReset).toMatchObject({ accountId: accounts[0]!.id, resetAtMs: reset });
+    expect(forecast.resetEvents).toMatchObject([
+      { accountId: accounts[0]!.id, timestampMs: reset, poolDeltaPercent: 100 },
+      { accountId: accounts[1]!.id, timestampMs: reset + 14 * minute, poolDeltaPercent: 100 },
+    ]);
+  });
+});
+
 describe('immutable pooled history', () => {
   const pool = (accounts: ForecastAccount[], nowMs = BASE_NOW_MS) =>
     buildProviderPoolForecast({ provider: 'codex', accounts, nowMs, routingPolicy: 'soonest-reset-first' });
@@ -350,6 +443,36 @@ describe('immutable pooled history', () => {
       [144, 200, true, 0], [49, 100, true, 0], [120, 200, true, 0],
     ]);
   });
+
+  it('counts an exhausted OAuth reading beyond day one until the weekly reset', () => {
+    const accounts = makeCodexAccounts();
+    accounts[0]!.historyPoints = [
+      { timestampMs: BASE_NOW_MS - 5 * 24 * HOUR_MS, remainingPercent: 0, resetMs: BASE_NOW_MS },
+    ];
+    accounts[1]!.historyPoints = [
+      { timestampMs: BASE_NOW_MS - HOUR_MS, remainingPercent: 33 },
+      { timestampMs: BASE_NOW_MS, remainingPercent: 30 },
+    ];
+    expect(pool(accounts).pastCurve.slice(1)).toMatchObject([
+      { remainingPercent: 33, capacityPercent: 200, incomplete: false },
+      { remainingPercent: 30, capacityPercent: 100, incomplete: true },
+    ]);
+  });
+});
+
+it('interpolates across sparse observations straddling the burn window', () => {
+  const samples = [
+    { timestampMs: BASE_NOW_MS - 5 * HOUR_MS, remainingPercent: 90 },
+    { timestampMs: BASE_NOW_MS - HOUR_MS, remainingPercent: 50 },
+  ];
+  const start = BASE_NOW_MS - 12 * HOUR_MS;
+  // At the 3h cutoff the interpolated balance is 70%, followed by a 24 point drop.
+  expect(computeWindowedBurnRate(samples, [], 46, 54, start, BASE_NOW_MS, 3)).toBe(8);
+});
+
+it('uses the full observed span when the last sample predates the burn window', () => {
+  const samples = [{ timestampMs: BASE_NOW_MS - 5 * HOUR_MS, remainingPercent: 90 }];
+  expect(computeWindowedBurnRate(samples, [], 60, 40, BASE_NOW_MS - 12 * HOUR_MS, BASE_NOW_MS, 3)).toBe(6);
 });
 
 it('uses the current cycle net drop across late replies at reset', () => {
@@ -383,6 +506,17 @@ it('drops late pre-reset replies only when a rebound confirms the glitch', () =>
     remainingPercent, resetMs, timestampMs: BASE_NOW_MS + i * 1000,
   }));
   expect(cleanWeeklyHistory(readings).map(p => p.remainingPercent)).toEqual([100, 100, 100, 99]);
+});
+
+it('removes a 9m18s post-reset dip confirmed by a same-cycle rebound 5m36s later', () => {
+  const resetMs = BASE_NOW_MS + 7 * 24 * HOUR_MS;
+  const readings = [
+    { timestampMs: BASE_NOW_MS, remainingPercent: 100, resetMs },
+    { timestampMs: BASE_NOW_MS + 558_000, remainingPercent: 6, resetMs },
+    { timestampMs: BASE_NOW_MS + 894_000, remainingPercent: 100, resetMs },
+    { timestampMs: BASE_NOW_MS + 960_000, remainingPercent: 6, resetMs },
+  ];
+  expect(cleanWeeklyHistory(readings).map(p => p.remainingPercent)).toEqual([100, 100, 6]);
 });
 
 it('marks a missing relay unknown, preserves a real zero and restores the measured 199% peak', () => {
