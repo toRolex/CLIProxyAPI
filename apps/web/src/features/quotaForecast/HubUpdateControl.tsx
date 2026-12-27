@@ -45,7 +45,7 @@ const normalizeShortVersion = (raw: string): string => {
 };
 
 export interface UseHubUpdateResult {
-  status: HubUpdateStatus | null;
+  status: HubUpdateStatus | 'loading' | 'unavailable' | 'unsupported';
   checking: boolean;
   submitting: 'cpa' | 'panel' | 'all' | null;
   checkNow: () => Promise<void>;
@@ -57,7 +57,7 @@ export function useHubUpdateStatus(
   refreshSignal?: number
 ): UseHubUpdateResult {
   const showNotification = useNotificationStore((state) => state.showNotification);
-  const [status, setStatus] = useState<HubUpdateStatus | null>(null);
+  const [status, setStatus] = useState<UseHubUpdateResult['status']>('loading');
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState<'cpa' | 'panel' | 'all' | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -75,11 +75,18 @@ export function useHubUpdateStatus(
       const suffix = forceRefresh ? '?refresh=1' : '';
       const data = await apiClient.get<HubUpdateStatus>(`/hub-update/status${suffix}`);
       if (mountedRef.current && data && typeof data.enabled === 'boolean') {
-        setStatus(data);
-        return data;
+        setStatus(data.enabled ? data : 'unsupported');
+        return data.enabled ? data : null;
       }
-    } catch {
-      // Unsupported upstream CPA or offline during restart: keep existing state quietly.
+    } catch (error) {
+      if (error && typeof error === 'object' && 'status' in error &&
+          (error.status === 404 || error.status === 405)) {
+        if (mountedRef.current) setStatus(current => typeof current === 'object' ? current : 'unsupported');
+        return null;
+      }
+    }
+    if (mountedRef.current) {
+      setStatus(current => current === 'loading' ? 'unavailable' : current);
     }
     return null;
   }, []);
@@ -158,7 +165,7 @@ export function useHubUpdateStatus(
         await apiClient.post('/hub-update/apply', { target });
         showNotification('已触发后台升级，正在校验 SHA-256 并原子替换...', 'info');
         setStatus((prev) =>
-          prev
+          typeof prev === 'object'
             ? { ...prev, job: { state: 'running', target, message: `正在升级 ${target}...` } }
             : prev
         );
@@ -198,7 +205,41 @@ export function HubSystemOverviewCard({
   hub,
 }: HubSystemOverviewCardProps) {
   const { status, checking, submitting, checkNow, applyUpdate } = hub;
-  if (!status || !status.enabled) return null;
+  if (status === 'unsupported') return null;
+  if (status === 'loading' || status === 'unavailable') {
+    const connected = connectionStatus === 'connected';
+    const loading = checking || (connected && status === 'loading') || connectionStatus === 'connecting';
+    return (
+      <div className={styles.overview} aria-busy={loading}>
+        <div className={styles.head}>
+          <h2 className={styles.heading}>{heading}</h2>
+          {loading || !connected ? (
+            <span className={styles.tileLabel}>{loading ? '正在加载…' : '未连接'}</span>
+          ) : (
+            <button type="button" className={styles.btnCheck} onClick={checkNow}>重试</button>
+          )}
+        </div>
+        <div className={styles.grid}>
+          {[
+            ['CPA 核心网关', apiVersion],
+            ['CPAMP 面板与服务', managerVersion],
+            ['CPA Base', cpaBase],
+            ['上游自动同步', ''],
+          ].map(([label, value]) => (
+            <div className={styles.tile} key={label}>
+              <div className={styles.tileTop}><span className={styles.tileLabel}>{label}</span></div>
+              <div className={styles.tileValueRow}>
+                <span className={styles.tileValue}>{value || '—'}</span>
+              </div>
+              <div className={styles.tileFooter}>
+                <span>{!loading && connected && !value ? '状态暂不可用' : '\u00a0'}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   const running = status.job.state === 'running' || submitting !== null;
   const cpaBusy =

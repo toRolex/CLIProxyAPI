@@ -477,7 +477,7 @@ export function VersionCard({
 
   const healthItems = [usageState, collectorState, queueState, errorLogState];
 
-  const hubOverviewEnabled = Boolean(hubUpdate.status?.enabled);
+  const hubOverviewEnabled = hubUpdate.status !== 'unsupported';
 
   return (
     <div className={styles.container}>

@@ -13,6 +13,7 @@ const { mocks } = vi.hoisted(() => ({
   mocks: {
     checkManagerUpdateIndex: vi.fn(),
     checkLatest: vi.fn(),
+    hubStatus: vi.fn().mockResolvedValue({ enabled: false }),
     showNotification: vi.fn(),
     panelFeatureAvailability: {
       checking: false,
@@ -58,6 +59,10 @@ vi.mock('@/stores', () => ({
   useNotificationStore: (
     selector: (state: { showNotification: typeof mocks.showNotification }) => unknown
   ) => selector({ showNotification: mocks.showNotification }),
+}));
+
+vi.mock('@/services/api/client', () => ({
+  apiClient: { get: mocks.hubStatus },
 }));
 
 vi.mock('@/services/api', () => ({
@@ -221,9 +226,46 @@ afterEach(() => {
     act(() => renderer?.unmount());
     renderer = null;
   }
+  mocks.hubStatus.mockReset().mockResolvedValue({ enabled: false });
   mocks.checkManagerUpdateIndex.mockReset();
   mocks.checkLatest.mockReset();
   mocks.showNotification.mockReset();
+});
+
+describe('system overview on first paint', () => {
+  const hub = {
+    enabled: true, repo: 'example/gateway', job: { state: 'idle' },
+    cpa: { installed: 'v8.1.37', latest: 'v8.1.38', update_available: true },
+    panel: { installed: 'panel-v1.12.6', latest: 'panel-v1.12.6', update_available: false },
+  };
+
+  it('keeps the Hub layout while waiting and only offers updates after confirmation', async () => {
+    const pending = createDeferred<typeof hub>();
+    mocks.hubStatus.mockReturnValueOnce(pending.promise);
+    const card = await renderCard();
+    const overview = () => getText(card.root.findAllByType('section')[0]!);
+    expect(overview()).toContain('CPA 核心网关');
+    expect(overview()).toContain('CPAMP 面板与服务');
+    expect(overview()).not.toMatch(/最新|一键更新|dashboard.api_version/);
+    await act(async () => pending.resolve(hub));
+    expect(overview()).toContain('CPA 核心网关');
+    expect(overview()).toContain('升至 v8.1.38');
+  });
+
+  it('allows retry after a transient failure without switching to the legacy overview', async () => {
+    mocks.hubStatus.mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce(hub);
+    const card = await renderCard();
+    expect(getText(card.root)).toContain('CPA 核心网关');
+    const retry = card.root.find(node => node.type === 'button' && getText(node) === '重试');
+    await act(async () => retry.props.onClick());
+    expect(getText(card.root)).toContain('升至 v8.1.38');
+  });
+
+  it('still shows the standard version links when the endpoint is unsupported', async () => {
+    mocks.hubStatus.mockRejectedValueOnce({ status: 404 });
+    const card = await renderCard();
+    expect(getText(card.root)).toContain('title.abbr');
+  });
 });
 
 describe('VersionCard release links', () => {
