@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/http/middleware"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/http/response"
 	monitoringsvc "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/service/monitoring"
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
 )
 
 type Handler struct {
@@ -35,6 +38,21 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			response.Error(w, http.StatusInternalServerError, err)
 			return
+		}
+		// Only the collector has to read the upstream management credential.
+		if raw, err := os.ReadFile("kid-weekly.json"); err == nil {
+			var samples []store.WeeklyReading
+			if json.Unmarshal(raw, &samples) == nil {
+				relay := store.WeeklySeries{AuthIndex: "relay:kid"}
+				for _, p := range samples {
+					if p.TimestampMS >= from.UnixMilli() && p.TimestampMS <= now.UnixMilli() && p.ResetMS > p.TimestampMS && p.Remaining >= 0 && p.Remaining <= 100 {
+						relay.Points = append(relay.Points, p)
+					}
+				}
+				if len(relay.Points) > 0 {
+					history = append(history, relay)
+				}
+			}
 		}
 		response.JSON(w, http.StatusOK, history)
 		return

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -499,6 +500,7 @@ func catchUpHandlerRollups(t *testing.T, ctx context.Context, st *store.Store) {
 }
 
 func TestWeeklyHistoryPreservesChangesBeyondFirstPage(t *testing.T) {
+	t.Chdir(t.TempDir())
 	st := newHandlerTestStore(t)
 	ctx := context.Background()
 	key := "test-history"
@@ -549,5 +551,13 @@ func TestWeeklyHistoryPreservesChangesBeyondFirstPage(t *testing.T) {
 	var series []store.WeeklySeries
 	if err = json.Unmarshal(rec.Body.Bytes(), &series); err != nil || len(series) != 1 || len(series[0].Points) != 30 || series[0].Points[0].Remaining != 100 || series[0].Points[29].Remaining != 71 {
 		t.Fatalf("history %d %s", rec.Code, rec.Body.String())
+	}
+	raw := fmt.Sprintf(`[{"timestamp_ms":%d,"remaining_percent":93,"reset_ms":%d,"private":"never-forward"}]`, start.UnixMilli(), start.Add(7*24*time.Hour).UnixMilli())
+	if err := os.WriteFile("kid-weekly.json", []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec = read(key)
+	if err := json.Unmarshal(rec.Body.Bytes(), &series); err != nil || len(series) != 2 || series[1].AuthIndex != "relay:kid" || len(series[1].Points) != 1 || series[1].Points[0].Remaining != 93 || strings.Contains(rec.Body.String(), "never-forward") {
+		t.Fatalf("invalid relay series: %s", rec.Body.String())
 	}
 }
