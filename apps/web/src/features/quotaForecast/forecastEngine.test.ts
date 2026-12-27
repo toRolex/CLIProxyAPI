@@ -11,6 +11,8 @@ import {
   extractRemainingFromHeaderSnapshot,
   formatAccountErrorSummary,
   resolveEffectiveQuotaState,
+  computeWindowedBurnRate,
+  cleanWeeklyHistory,
 } from './quotaDataLoader';
 
 const HOUR_MS = 3_600_000;
@@ -348,4 +350,37 @@ describe('immutable pooled history', () => {
       [144, 200, true, 0], [49, 100, true, 0], [120, 200, false, 0],
     ]);
   });
+});
+
+it('uses the current cycle net drop across late replies at reset', () => {
+  const start = BASE_NOW_MS - 5 * HOUR_MS;
+  const samples = [6, 100, 6, 100, 6, 100, 77].map((remainingPercent, index) => ({
+    timestampMs: index === 6 ? BASE_NOW_MS : start + (index - 1) * 1000,
+    remainingPercent,
+  }));
+  expect(computeWindowedBurnRate(samples, [], 77, 23, start, BASE_NOW_MS, 24)).toBeCloseTo(4.6);
+  expect(computeWindowedBurnRate([
+    { timestampMs: BASE_NOW_MS - HOUR_MS, remainingPercent: 79 },
+    { timestampMs: BASE_NOW_MS - 5000, remainingPercent: 75 },
+    { timestampMs: BASE_NOW_MS, remainingPercent: 77 },
+  ], [], 77, 23, start, BASE_NOW_MS, 1)).toBe(2);
+});
+
+it('excludes an unobserved relay from both capacity and depletion', () => {
+  const [primary, relay] = makeCodexAccounts();
+  const pool = buildProviderPoolForecast({
+    provider: 'codex', accounts: [primary!, { ...relay!, quotaUnknown: true }],
+    nowMs: BASE_NOW_MS, routingPolicy: 'soonest-reset-first',
+  });
+  expect(pool.poolCapacityPercent).toBe(100);
+  expect(pool.currentPoolRemainingPercent).toBe(primary!.remaining7d);
+  expect(pool.effectiveBurnRatePerHour).toBe(primary!.burnRatePerHour);
+});
+
+it('drops late pre-reset replies only when a rebound confirms the glitch', () => {
+  const resetMs = BASE_NOW_MS + 7 * 24 * HOUR_MS;
+  const readings = [100, 6, 100, 6, 100, 99].map((remainingPercent, i) => ({
+    remainingPercent, resetMs, timestampMs: BASE_NOW_MS + i * 1000,
+  }));
+  expect(cleanWeeklyHistory(readings).map(p => p.remainingPercent)).toEqual([100, 100, 100, 99]);
 });

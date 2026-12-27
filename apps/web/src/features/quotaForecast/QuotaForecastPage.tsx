@@ -210,6 +210,7 @@ export function QuotaForecastPage() {
     return parts.sort().join('|');
   }, []);
 
+  const loadSequence = useRef(0);
   const fetchDataset = useCallback(
     async (isManual = false) => {
       if (featureAvailability.checking) return;
@@ -242,6 +243,7 @@ export function QuotaForecastPage() {
         return;
       }
 
+      const sequence = ++loadSequence.current;
       if (isManual) {
         setRefreshing(true);
       } else if (!cached && !dataset) {
@@ -262,15 +264,15 @@ export function QuotaForecastPage() {
           // Absorb store updates written by this manual refresh so the effect does not refire a second load.
           lastQuotaFingerprintRef.current = computeQuotaStoreFingerprint();
         }
-        if (mountedRef.current) {
+        if (mountedRef.current && sequence === loadSequence.current) {
           setDataset(result);
         }
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && sequence === loadSequence.current) {
           setError(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && sequence === loadSequence.current) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -290,6 +292,15 @@ export function QuotaForecastPage() {
 
   useEffect(() => {
     void fetchDataset(false);
+    const refreshVisible = () => {
+      if (document.visibilityState === 'visible') void fetchDataset(false);
+    };
+    const timer = window.setInterval(refreshVisible, 300_000);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
   }, [fetchDataset]);
 
   useHeaderRefresh(useCallback(() => fetchDataset(true), [fetchDataset]));
@@ -899,7 +910,7 @@ export function QuotaForecastPage() {
                           <span className={styles.tierStatus}>
                             <span className={`${styles.dot} ${styles.dotGreen}`} />
                             {t('quota_forecast.serving_requests', {
-                              defaultValue: 'Serving traffic',
+                              defaultValue: 'Preferred tier',
                             })}
                           </span>
                         ) : (
@@ -915,6 +926,7 @@ export function QuotaForecastPage() {
                           const poolForAccount = dataset.accounts.filter(
                             (item) => item.provider === acc.provider
                           );
+                          const successes = poolForAccount.reduce((n, item) => n + item.totalCalls, 0);
                           const isPrimaryExclusive = isExclusivePrimaryAccount(poolForAccount, acc);
                           const isUpdatingThis =
                             routingControl.phase === 'updating-priority' &&
@@ -973,14 +985,11 @@ export function QuotaForecastPage() {
                                     share === 0 ? styles.shareValZero : ''
                                   }`}
                                 >
-                                  {share > 0
-                                    ? t('quota_forecast.traffic_share', {
-                                        defaultValue: 'Traffic {{pct}}%',
-                                        pct: share,
-                                      })
-                                    : t('quota_forecast.standby_share', {
-                                        defaultValue: 'Standby 0%',
-                                      })}
+                                  {t('quota_forecast.observed_share', {
+                                    defaultValue: 'Planned {{share}}% · 24h successes {{actual}}',
+                                    share,
+                                    actual: successes ? ((acc.totalCalls / successes) * 100).toFixed(1) + '%' : '—',
+                                  })}
                                 </span>
                               </div>
 
@@ -995,14 +1004,14 @@ export function QuotaForecastPage() {
                                   />
                                 </div>
                                 <span className={`${styles.fuelPct} ${styles.tabular}`}>
-                                  {acc.remaining7d.toFixed(0)}%
+                                  {acc.quotaUnknown ? t('quota_forecast.unknown_quota', { defaultValue: 'Unknown' }) : acc.remaining7d.toFixed(0) + '%'}
                                 </span>
                               </div>
 
                               <div className={styles.credFoot}>
                                 <span className={styles.tabular}>
                                   {t('quota_forecast.reset_prefix', { defaultValue: 'Reset' })}{' '}
-                                  {formatResetClock(acc.resetsAtMs, dataset.fetchedAtMs)}
+                                  {acc.quotaUnknown ? t('quota_forecast.stale_quota', { defaultValue: 'No fresh reading, excluded from forecast' }) : formatResetClock(acc.resetsAtMs, dataset.fetchedAtMs)}
                                   {acc.observedAtMs && (
                                     <> · {t('quota_forecast.last_reading', { defaultValue: 'Last reading' })}{' '}
                                       {new Date(acc.observedAtMs).toLocaleString(undefined, {
@@ -1463,8 +1472,8 @@ export function QuotaForecastPage() {
                         {t('quota_forecast.pool_remaining', { defaultValue: 'Pool 7D' })}
                       </span>
                       <span className={`${styles.statValue} ${styles.tabular}`}>
-                        {pool.currentPoolRemainingPercent.toFixed(0)}%
-                        <span className={styles.statUnit}> / {pool.poolCapacityPercent}%</span>
+                        {pool.poolCapacityPercent ? (100 * pool.currentPoolRemainingPercent / pool.poolCapacityPercent).toFixed(0) + '%' : '—'}
+                        <span className={styles.statUnit}> · {pool.currentPoolRemainingPercent.toFixed(0)} / {pool.poolCapacityPercent}%</span>
                       </span>
                     </div>
                     <div className={styles.statItem}>

@@ -42,7 +42,7 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 const CACHE_FRESH_MS = 60_000;
-const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v4';
+const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v5';
 
 interface QuotaForecastCacheEntry {
   cacheKey: string;
@@ -71,7 +71,7 @@ const hydrateFromSessionStorage = (cacheKey: string): LiveQuotaDataset | null =>
       return null;
     }
     const dataset = parsed.dataset as unknown as LiveQuotaDataset;
-    if (!Array.isArray(dataset.accounts) || !isRecord(dataset.routing)) return null;
+    if (!Number.isFinite(dataset.fetchedAtMs) || Date.now() - dataset.fetchedAtMs > CACHE_FRESH_MS || !Array.isArray(dataset.accounts) || !isRecord(dataset.routing)) return null;
     return dataset;
   } catch {
     return null;
@@ -593,7 +593,23 @@ const matchKeyTokens = (value?: string | null): string[] => {
   return tokens;
 };
 
-const computeWindowedBurnRate = (
+export function cleanWeeklyHistory(points: ObservedQuotaPoint[]): ObservedQuotaPoint[] {
+  const series = points.slice().sort((a, b) => a.timestampMs - b.timestampMs);
+  // A pre-reset response can arrive after the first post-reset reading.
+  // Remove only dips confirmed by a rebound in the same reset window.
+  return series.filter((point, i) => {
+    if (!point.resetMs || Math.abs(point.timestampMs - (point.resetMs - WEEK_MS)) > 5 * 60_000) return true;
+    for (let j = i + 1; j < series.length; j++) {
+      const next = series[j]!;
+      if (next.timestampMs - point.timestampMs > 5 * 60_000) break;
+      if (next.resetMs && Math.abs(next.resetMs - point.resetMs) < 60_000 &&
+          next.remainingPercent > point.remainingPercent) return false;
+    }
+    return true;
+  });
+}
+
+export const computeWindowedBurnRate = (
   historyPoints: ObservedQuotaPoint[],
   timelinePoints: MonitoringAnalyticsCredentialTimelinePoint[],
   remaining7d: number,
@@ -603,48 +619,23 @@ const computeWindowedBurnRate = (
   windowHours: BurnWindowHours
 ): number => {
   const cutoffMs = nowMs - windowHours * HOUR_MS;
-  const sortedAll = [...historyPoints].sort((a, b) => a.timestampMs - b.timestampMs);
-
-  // Include points inside [cutoffMs, nowMs], plus an interpolated anchor at cutoffMs if an earlier sample exists.
-  const recentObserved = sortedAll.filter((p) => p.timestampMs >= cutoffMs && p.timestampMs <= nowMs);
-  const beforeCutoff = sortedAll.filter((p) => p.timestampMs < cutoffMs);
-  const lastBefore = beforeCutoff[beforeCutoff.length - 1];
-
-  const windowSeries: ObservedQuotaPoint[] = [...recentObserved];
-  if (lastBefore && recentObserved.length > 0 && nowMs - lastBefore.timestampMs <= 36 * HOUR_MS) {
-    const firstIn = recentObserved[0]!;
-    const span = firstIn.timestampMs - lastBefore.timestampMs;
-    if (span > 0 && firstIn.remainingPercent <= lastBefore.remainingPercent + 20) {
-      const frac = (cutoffMs - lastBefore.timestampMs) / span;
-      const interp = clampPercent(
-        lastBefore.remainingPercent + frac * (firstIn.remainingPercent - lastBefore.remainingPercent)
-      );
-      windowSeries.unshift({ timestampMs: cutoffMs, remainingPercent: interp });
-    }
+  // Net movement within one cycle ignores out-of-order replies around a reset.
+  if (cycleStartMs !== null && cycleStartMs >= cutoffMs && cycleStartMs < nowMs) {
+    return used7d / Math.max(1, (nowMs - cycleStartMs) / HOUR_MS);
   }
-
-  // Direct observed quota drop within the selected window (skipping upward reset jumps).
-  if (windowSeries.length >= 2) {
-    let totalDrop = 0;
-    for (let i = 1; i < windowSeries.length; i += 1) {
-      const prev = windowSeries[i - 1]!;
-      const curr = windowSeries[i]!;
-      if (curr.timestampMs <= prev.timestampMs) continue;
-      const drop = prev.remainingPercent - curr.remainingPercent;
-      if (drop > 0) {
-        totalDrop += drop;
-      }
-    }
-
-    // Divide drop by effective elapsed hours within the window (bounded by account cycle start if newer than cutoffMs).
-    const effectiveStartMs = Math.max(
-      cutoffMs,
-      cycleStartMs && cycleStartMs > cutoffMs && cycleStartMs < nowMs
-        ? cycleStartMs
-        : windowSeries[0]!.timestampMs
-    );
-    const effectiveHours = Math.max(1, (nowMs - effectiveStartMs) / HOUR_MS);
-    return Math.max(0, totalDrop / effectiveHours);
+  const points = historyPoints.filter(p =>
+    p.timestampMs <= nowMs && p.timestampMs >= (cycleStartMs ?? 0) &&
+    (!p.resetMs || p.resetMs > nowMs)
+  ).sort((a, b) => a.timestampMs - b.timestampMs);
+  const anchors = points.filter(p => p.timestampMs <= cutoffMs);
+  const before = anchors[anchors.length - 1];
+  const first = points.find(p => p.timestampMs >= cutoffMs);
+  if (before && cutoffMs - before.timestampMs <= HOUR_MS) {
+    return Math.max(0, before.remainingPercent - remaining7d) / windowHours;
+  }
+  if (first && first.timestampMs < nowMs) {
+    return Math.max(0, first.remainingPercent - remaining7d) /
+      Math.max(1, (nowMs - first.timestampMs) / HOUR_MS);
   }
 
   // Already exhausted account with no active depletion in the window is not currently burning.
@@ -895,6 +886,7 @@ export const resolveEffectiveQuotaState = (input: QuotaResolutionInput): QuotaRe
 };
 
 interface RawAccountSeed {
+  kidRelay?: boolean;
   id: string;
   alias: string;
   maskedLabel: string;
@@ -986,13 +978,13 @@ const buildSeedFromProviderKey = (
   const prefix = (cfg.prefix ?? '').trim();
   const keyTail = maskApiKeyTail(cfg.apiKey);
   const isRelay = Boolean(baseUrl);
-  const isKidRelay = baseUrl.includes('127.0.0.1:8316') || baseUrl.includes('localhost:8316');
+  const isKidRelay = /^https?:\/\/100\.66\.58\.80:8317(?:\/|$)/.test(baseUrl) || baseUrl.includes('127.0.0.1:8316') || baseUrl.includes('localhost:8316');
 
   let alias: string;
   let maskedLabel: string;
   if (isKidRelay) {
-    alias = prefix ? `${prefix} · kiddeair-2 (:8316)` : `${provider}-kid · kiddeair-2 (:8316)`;
-    maskedLabel = prefix ? `${prefix} (:8316)` : `${provider}-kid (:8316)`;
+    alias = prefix ? `${prefix} · kiddeair-2` : `${provider}-kid · kiddeair-2`;
+    maskedLabel = prefix || 'Codex · kiddeair-2';
   } else if (prefix) {
     alias = `${prefix} (${keyTail})`;
     maskedLabel = prefix;
@@ -1018,6 +1010,7 @@ const buildSeedFromProviderKey = (
 
   return {
     id,
+    kidRelay: isKidRelay && provider === 'codex',
     alias,
     maskedLabel,
     provider,
@@ -1428,7 +1421,16 @@ export async function loadLiveQuotaDataset(params: {
       const indices = new Set([seed.authIndex, ...matchingHeaders.map(h => h.auth_index)].filter(Boolean));
       const hashes = new Set(matchingHeaders.map(h => h.source_hash).filter(Boolean));
       for (const series of weeklyHistory) {
-        if (!indices.has(series.auth_index) && !(series.source_hash && hashes.has(series.source_hash))) continue;
+        if (series.auth_index === 'relay:kid' && seed.kidRelay) {
+          const latest = series.points[series.points.length - 1];
+          if (latest && latest.reset_ms && latest.reset_ms > nowMs &&
+              latest.timestamp_ms <= nowMs + 60_000 && nowMs - latest.timestamp_ms <= 15 * 60_000) {
+            liveQuotaBySeedId.set(seed.id, {
+              remaining7d: latest.remaining_percent, resetsAtMs: latest.reset_ms,
+              observedAtMs: latest.timestamp_ms, planType: null, remaining5h: null,
+            });
+          }
+        } else if (!indices.has(series.auth_index) && !(series.source_hash && hashes.has(series.source_hash))) continue;
         for (const point of series.points) {
           if (point.timestamp_ms <= nowMs) rawHistoryPoints.push({
             timestampMs: point.timestamp_ms, remainingPercent: point.remaining_percent, resetMs: point.reset_ms,
@@ -1504,8 +1506,12 @@ export async function loadLiveQuotaDataset(params: {
       });
     }
 
+    const observedAtMs = usedLiveOverride ? liveQuota?.observedAtMs :
+      Math.max(latestHeaderInfo?.observedAtMs ?? 0, weeklyWin?.observed_at_ms ?? 0) || undefined;
+    const quotaUnknown = seed.provider === 'codex' && (!observedAtMs ||
+      nowMs - observedAtMs > 15 * 60_000 || (resetsAtMs !== null && resetsAtMs <= nowMs));
     const historyPoints = seed.provider === 'codex'
-      ? rawHistoryPoints.sort((a,b) => a.timestampMs - b.timestampMs)
+      ? cleanWeeklyHistory(rawHistoryPoints)
       : downsampleObservedHistory(rawHistoryPoints);
 
     // If live upstream API confirms quota is available again, do not display a stale 429 exhaustion error.
@@ -1543,20 +1549,20 @@ export async function loadLiveQuotaDataset(params: {
       weight: seed.weight,
       disabled: seed.disabled,
       ...(seed.priorityTarget ? { priorityTarget: seed.priorityTarget } : {}),
-      remaining7d,
+      quotaUnknown,
+      remaining7d: quotaUnknown ? 0 : remaining7d,
       used7d,
       remaining5h,
-      resetsAtMs,
+      resetsAtMs: quotaUnknown ? null : resetsAtMs,
       cycleStartMs,
       burnRatePerHour: burn24h,
       burnRatesByWindow: { 1: burn1h, 3: burn3h, 6: burn6h, 24: burn24h },
-      totalCalls: 0,
+      totalCalls: matchedTimeline.reduce((n, point) => n + point.success, 0),
       totalTokens: 0,
       estimatedCostUsd: 0,
       lastErrorSummary: effectiveErrorSummary,
       planType,
-      observedAtMs: usedLiveOverride ? liveQuota?.observedAtMs :
-        Math.max(latestHeaderInfo?.observedAtMs ?? 0, weeklyWin?.observed_at_ms ?? 0) || undefined,
+      observedAtMs,
       historyPoints,
       historySource: historyPoints.length ? 'observed' : 'unavailable',
     };
@@ -1591,6 +1597,7 @@ export async function loadLiveQuotaDataset(params: {
       warnings,
     };
 
+    if (cacheState.inFlight !== promise) return dataset;
     cacheState.cacheKey = cacheKey;
     cacheState.dataset = dataset;
     cacheState.fetchedAtMs = nowMs;

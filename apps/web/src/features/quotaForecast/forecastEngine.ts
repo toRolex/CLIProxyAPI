@@ -99,6 +99,7 @@ export interface ForecastAccount {
   priority: number;
   weight: number;
   disabled: boolean;
+  quotaUnknown?: boolean;
   priorityTarget?: PriorityMutationTarget;
   remaining7d: number;
   used7d: number;
@@ -338,7 +339,7 @@ export function buildProviderPoolForecast(
     futureDays = 10,
   } = options;
 
-  const activeAccounts = accounts.filter((acc) => !acc.disabled);
+  const activeAccounts = accounts.filter((acc) => !acc.disabled && !acc.quotaUnknown);
   const poolCount = activeAccounts.length;
   const pastHours = Math.max(1, pastDays * 24);
   const horizonHours = Math.max(24, futureDays * 24);
