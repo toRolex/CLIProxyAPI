@@ -15,6 +15,7 @@ interface SawtoothSvgChartProps {
     now: string;
     empty: string;
     recorded: string;
+    historyLine: string;
     unknown: string;
     firstReading: string;
     projected: string;
@@ -246,9 +247,32 @@ export function SawtoothSvgChart({
     return PAD.top + PLOT_H - (clamped / yMax) * PLOT_H;
   };
 
+  const history = useMemo(() => {
+    if (mode !== 'remaining') {
+      return clipCurveToWindow(forecast.pastCurve, windowStartHours, windowEndHours, mode, forecast.nowMs)
+        .filter(point => !point.incomplete);
+    }
+    // Connect complete readings for display only. Hover and burn calculations retain real gaps.
+    const points = forecast.pastCurve.filter(point => !point.incomplete);
+    const now = forecast.futureCurve[0];
+    if (points.length && now && !forecast.accounts.some(account => !account.disabled && account.quotaUnknown)) {
+      if (points[points.length - 1]?.timeHours !== 0) points.push(now);
+    }
+    // Keep adjacent off-screen readings so the SVG clip also cuts through long spans when panning.
+    return points.flatMap((point, index) => {
+      const previous = points[index - 1];
+      if ((points[index + 1]?.timeHours ?? Infinity) < windowStartHours ||
+          (previous?.timeHours ?? -Infinity) > windowEndHours) return [];
+      const jump = previous && point.remainingPercent > previous.remainingPercent;
+      return [{ ...point, gapBefore: jump ? false : undefined }];
+    });
+  }, [forecast, mode, windowEndHours, windowStartHours]);
+
   const clippedPast = useMemo(
-    () => clipCurveToWindow(forecast.pastCurve, windowStartHours, windowEndHours, mode, forecast.nowMs).filter(p => !p.incomplete),
-    [forecast.nowMs, forecast.pastCurve, mode, windowEndHours, windowStartHours]
+    () => forecast.pastCurve.filter(point =>
+      !point.incomplete && point.timeHours >= windowStartHours && point.timeHours <= windowEndHours
+    ),
+    [forecast.pastCurve, windowStartHours, windowEndHours]
   );
 
   const peak = useMemo(() => mode === 'remaining'
@@ -269,8 +293,8 @@ export function SawtoothSvgChart({
       return PAD.top + PLOT_H - (clamped / yMax) * PLOT_H;
     };
 
-    const pastArea = clippedPast.length >= 2 ? buildAreaPath(clippedPast, xFn, yFn, mode) : '';
-    const pastLine = clippedPast.length >= 2 ? buildPolylinePath(clippedPast, xFn, yFn, mode) : '';
+    const pastArea = history.length >= 2 ? buildAreaPath(history, xFn, yFn, mode) : '';
+    const pastLine = history.length >= 2 ? buildPolylinePath(history, xFn, yFn, mode) : '';
     const futureArea = clippedFuture.length >= 2 ? buildAreaPath(clippedFuture, xFn, yFn, mode) : '';
     const futureLine = clippedFuture.length >= 2 ? buildPolylinePath(clippedFuture, xFn, yFn, mode) : '';
 
@@ -303,7 +327,7 @@ export function SawtoothSvgChart({
     return { pastArea, pastLine, futureArea, futureLine, accountOverlays };
   }, [
     clippedFuture,
-    clippedPast,
+    history,
     forecast.accountTraces,
     forecast.nowMs,
     mode,
@@ -316,14 +340,14 @@ export function SawtoothSvgChart({
 
   const yTicks = useMemo(() => {
     if (mode === 'remaining') {
-      return [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax];
+      return [0, yMax * 0.5, yMax];
     }
     return [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax];
   }, [mode, yMax]);
 
   const xTicks = useMemo(() => {
     const ticks: Array<{ hour: number; label: string }> = [];
-    const stepDays = spanHours <= 168 ? 1 : 2;
+    const stepDays = spanHours <= 336 ? 1 : 2;
     const startDay = Math.ceil(windowStartHours / 24);
     const endDay = Math.floor(windowEndHours / 24);
     for (let d = startDay; d <= endDay; d += stepDays) {
@@ -362,25 +386,17 @@ export function SawtoothSvgChart({
     if (activeHour === null) return null;
     const isProjected = activeHour > 0;
     const past = isProjected ? null : historicalPointAt(forecast.pastCurve, activeHour);
-    const poolVal = isProjected
+    const poolVal = activeHour >= 0
       ? evaluateCurveAtHour(forecast.futureCurve, activeHour, mode)
       : evaluateCurveAtHour(forecast.pastCurve, activeHour, mode);
 
     if (poolVal === null && isProjected) return null;
 
-    const perAccount = showAccounts
-      ? forecast.accountTraces
-          .map((trace) => {
-            const val = isProjected
-              ? evaluateCurveAtHour(trace.futureCurve, activeHour, mode)
-              : evaluateCurveAtHour(trace.pastCurve, activeHour, mode);
-            return {
-              id: trace.accountId,
-              label: showEmails ? trace.alias : trace.maskedLabel,
-              value: val,
-            };
-          })
-      : [];
+    const perAccount = forecast.accountTraces.map(trace => ({
+      id: trace.accountId,
+      label: showEmails ? trace.alias : trace.maskedLabel,
+      value: evaluateCurveAtHour(activeHour >= 0 ? trace.futureCurve : trace.pastCurve, activeHour, mode),
+    }));
 
     return {
       hour: activeHour,
@@ -390,7 +406,7 @@ export function SawtoothSvgChart({
       value: poolVal,
       perAccount,
     };
-  }, [activeHour, forecast, mode, showAccounts, showEmails]);
+  }, [activeHour, forecast, mode, showEmails]);
 
   const resolveHourFromPointer = (event: MouseEvent<SVGSVGElement>): number | null => {
     const svg = svgRef.current;
@@ -726,6 +742,12 @@ export function SawtoothSvgChart({
           </g>
         )}
       </svg>
+      {mode === 'remaining' && (
+        <div className={styles.chartLegend}>
+          <span style={{ borderColor: forecast.color }} />{labels.historyLine}
+          <span style={{ borderColor: forecast.color, borderTopStyle: 'dashed' }} />{labels.projected}
+        </div>
+      )}
     </div>
   );
 }

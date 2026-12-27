@@ -413,3 +413,36 @@ it('ignores late replies from an older weekly cycle and deduplicates the same in
     { timestampMs: t + 1000, remainingPercent: 0, resetMs: resetMs - HOUR_MS },
   ]).map(p => p.remainingPercent)).toEqual([100]);
 });
+
+it('draws one pool history through sparse reports and joins the projection at now', async () => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SawtoothSvgChart } = await import('./SawtoothSvgChart');
+  const accounts = makeCodexAccounts();
+  const start = BASE_NOW_MS - 3 * HOUR_MS;
+  accounts[0]!.historyPoints = [
+    { timestampMs: start, remainingPercent: 14 },
+    { timestampMs: start + HOUR_MS, remainingPercent: 99 },
+    { timestampMs: start + 2 * HOUR_MS, remainingPercent: 80 },
+  ];
+  accounts[1]!.historyPoints = [
+    { timestampMs: start, remainingPercent: 0, validUntilMs: start + 900_000 },
+    { timestampMs: start + HOUR_MS + 3000, remainingPercent: 100 },
+  ];
+  const forecast = buildProviderPoolForecast({
+    provider: 'codex', accounts, nowMs: BASE_NOW_MS, routingPolicy: 'soonest-reset-first',
+  });
+  const html = renderToStaticMarkup(createElement(SawtoothSvgChart, {
+    forecast, mode: 'remaining', windowStartHours: -6, windowEndHours: 6,
+    showAccounts: false, showEmails: false,
+    labels: { now: 'Now', empty: 'Empty', recorded: 'Recorded', historyLine: 'History', projected: 'Projected',
+      unknown: 'Unknown', firstReading: 'First', remaining: 'Remaining', drainRate: 'Rate', pinnedHint: 'Pinned' },
+  }));
+  const paths = [...html.matchAll(/<path d="([^"]+)"/g)].map(match => match[1]!);
+  const [area, , history, projection] = paths;
+  expect(history!.match(/M/g)).toHaveLength(1);
+  expect(area!.match(/Z/g)).toHaveLength(1);
+  expect(history).toContain('V29.05'); // 199% after the reset
+  expect(history).toMatch(/L492.00,112.00$/);
+  expect(projection).toMatch(/^M492.00,112.00/);
+});

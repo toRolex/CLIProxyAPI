@@ -146,6 +146,7 @@ export function QuotaForecastPage() {
     persistedUiState.selectedProvider
   );
   const [selectedModel, setSelectedModel] = useState<string>(persistedUiState.selectedModel);
+  const [showAccounts, setShowAccounts] = useState(false);
   const [chartMode, setChartMode] = useState<ForecastChartMode>(persistedUiState.chartMode);
   const [burnWindow, setBurnWindow] = useState<BurnWindowHours>(persistedUiState.burnWindow);
   const [usageMultiplier, setUsageMultiplier] = useState<number>(persistedUiState.usageMultiplier);
@@ -747,6 +748,7 @@ export function QuotaForecastPage() {
       empty: t('quota_forecast.empty_marker', { defaultValue: 'Empty' }),
       firstReading: t('quota_forecast.first_reading', { defaultValue: 'New capacity' }),
       unknown: t('quota_forecast.unknown_quota', { defaultValue: 'Unknown' }),
+      historyLine: t('quota_forecast.history_line', { defaultValue: 'Pool · connected readings' }),
       recorded: t('quota_forecast.recorded', { defaultValue: 'Last readings as of this time' }),
       projected: t('quota_forecast.projected', { defaultValue: 'Projected' }),
       remaining: t('quota_forecast.remaining', { defaultValue: 'Remaining' }),
@@ -1350,6 +1352,15 @@ export function QuotaForecastPage() {
                 </button>
               </div>
 
+              <button
+                type="button"
+                aria-pressed={showAccounts}
+                className={`${styles.segBtn} ${showAccounts ? styles.segBtnActive : ''}`}
+                onClick={() => setShowAccounts(value => !value)}
+              >
+                {t('quota_forecast.account_lines', { defaultValue: 'Accounts' })}
+              </button>
+
               <span className={styles.controlLabel}>
                 {t('quota_forecast.burn_rate', { defaultValue: 'Burn window' })}
               </span>
@@ -1521,7 +1532,7 @@ export function QuotaForecastPage() {
                   mode={chartMode}
                   windowStartHours={windowStartHours}
                   windowEndHours={windowEndHours}
-                  showAccounts
+                  showAccounts={showAccounts}
                   showEmails={showEmails}
                   labels={chartLabels}
                 />

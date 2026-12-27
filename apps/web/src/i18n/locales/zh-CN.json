@@ -5445,6 +5445,8 @@
     "today": "今天",
     "now": "现在",
     "empty_marker": "耗尽",
+    "history_line": "合计 · 历史快照连线",
+    "account_lines": "账号曲线",
     "recorded": "各账号截至当时的最近快照",
     "projected": "推演",
     "pinned": "已固定",

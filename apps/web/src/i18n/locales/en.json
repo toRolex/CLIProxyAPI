@@ -5450,6 +5450,8 @@
     "today": "Today",
     "now": "Now",
     "empty_marker": "Empty",
+    "history_line": "Pool · connected readings",
+    "account_lines": "Accounts",
     "recorded": "Last readings as of this time",
     "projected": "Projected",
     "pinned": "Pinned",
