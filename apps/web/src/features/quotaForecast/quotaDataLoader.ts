@@ -42,7 +42,7 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 const CACHE_FRESH_MS = 60_000;
-const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v5';
+const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v6';
 
 interface QuotaForecastCacheEntry {
   cacheKey: string;
@@ -594,7 +594,15 @@ const matchKeyTokens = (value?: string | null): string[] => {
 };
 
 export function cleanWeeklyHistory(points: ObservedQuotaPoint[]): ObservedQuotaPoint[] {
-  const series = points.slice().sort((a, b) => a.timestampMs - b.timestampMs);
+  const series: ObservedQuotaPoint[] = [];
+  let latestReset = 0;
+  for (const point of points.slice().sort((a, b) => a.timestampMs - b.timestampMs)) {
+    // Reset epochs in response headers can drift by a few seconds.
+    if (point.resetMs && point.resetMs + 60_000 < latestReset) continue;
+    latestReset = Math.max(latestReset, point.resetMs ?? 0);
+    if (series[series.length - 1]?.timestampMs === point.timestampMs) series.pop();
+    series.push(point);
+  }
   // A pre-reset response can arrive after the first post-reset reading.
   // Remove only dips confirmed by a rebound in the same reset window.
   return series.filter((point, i) => {
@@ -1420,6 +1428,9 @@ export async function loadLiveQuotaDataset(params: {
     if (seed.provider === 'codex') {
       const indices = new Set([seed.authIndex, ...matchingHeaders.map(h => h.auth_index)].filter(Boolean));
       const hashes = new Set(matchingHeaders.map(h => h.source_hash).filter(Boolean));
+      const relayStart = seed.kidRelay
+        ? weeklyHistory.find(s => s.auth_index === 'relay:kid')?.points[0]?.timestamp_ms
+        : undefined;
       for (const series of weeklyHistory) {
         if (series.auth_index === 'relay:kid' && seed.kidRelay) {
           const latest = series.points[series.points.length - 1];
@@ -1432,7 +1443,10 @@ export async function loadLiveQuotaDataset(params: {
           }
         } else if (!indices.has(series.auth_index) && !(series.source_hash && hashes.has(series.source_hash))) continue;
         for (const point of series.points) {
+          // Local kid readings supersede duplicate proxy headers from both relay indices.
+          if (relayStart && series.auth_index !== 'relay:kid' && point.timestamp_ms >= relayStart) continue;
           if (point.timestamp_ms <= nowMs) rawHistoryPoints.push({
+            validUntilMs: seed.kidRelay ? point.timestamp_ms + 15 * 60_000 : undefined,
             timestampMs: point.timestamp_ms, remainingPercent: point.remaining_percent, resetMs: point.reset_ms,
           });
         }

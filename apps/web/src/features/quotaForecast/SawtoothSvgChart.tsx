@@ -15,6 +15,7 @@ interface SawtoothSvgChartProps {
     now: string;
     empty: string;
     recorded: string;
+    unknown: string;
     firstReading: string;
     projected: string;
     remaining: string;
@@ -77,7 +78,7 @@ const evaluateCurveAtHour = (
   if (points.length === 0) return null;
   if (points[0]!.gapBefore !== undefined) {
     const point = historicalPointAt(points, hour);
-    if (!point) return null;
+    if (!point || point.incomplete) return null;
     return mode === 'remaining' ? point.remainingPercent : point.drainRatePerHour;
   }
   if (hour < points[0]!.timeHours - 1e-4 || hour > points[points.length - 1]!.timeHours + 1e-4) {
@@ -246,9 +247,14 @@ export function SawtoothSvgChart({
   };
 
   const clippedPast = useMemo(
-    () => clipCurveToWindow(forecast.pastCurve, windowStartHours, windowEndHours, mode, forecast.nowMs),
+    () => clipCurveToWindow(forecast.pastCurve, windowStartHours, windowEndHours, mode, forecast.nowMs).filter(p => !p.incomplete),
     [forecast.nowMs, forecast.pastCurve, mode, windowEndHours, windowStartHours]
   );
+
+  const peak = useMemo(() => mode === 'remaining'
+    ? clippedPast.reduce<CurvePoint | null>((best, point) =>
+      !best || point.remainingPercent > best.remainingPercent ? point : best, null)
+    : null, [clippedPast, mode]);
 
   const clippedFuture = useMemo(
     () => clipCurveToWindow(forecast.futureCurve, windowStartHours, windowEndHours, mode, forecast.nowMs),
@@ -360,7 +366,7 @@ export function SawtoothSvgChart({
       ? evaluateCurveAtHour(forecast.futureCurve, activeHour, mode)
       : evaluateCurveAtHour(forecast.pastCurve, activeHour, mode);
 
-    if (poolVal === null) return null;
+    if (poolVal === null && isProjected) return null;
 
     const perAccount = showAccounts
       ? forecast.accountTraces
@@ -368,15 +374,12 @@ export function SawtoothSvgChart({
             const val = isProjected
               ? evaluateCurveAtHour(trace.futureCurve, activeHour, mode)
               : evaluateCurveAtHour(trace.pastCurve, activeHour, mode);
-            return val === null
-              ? null
-              : {
-                  id: trace.accountId,
-                  label: showEmails ? trace.alias : trace.maskedLabel,
-                  value: val,
-                };
+            return {
+              id: trace.accountId,
+              label: showEmails ? trace.alias : trace.maskedLabel,
+              value: val,
+            };
           })
-          .filter((item): item is { id: string; label: string; value: number } => item !== null)
       : [];
 
     return {
@@ -395,6 +398,11 @@ export function SawtoothSvgChart({
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0) return null;
     const localX = ((event.clientX - rect.left) / rect.width) * VIEW_WIDTH;
+    // Short-lived peaks can be narrower than a pixel at the default zoom.
+    if (peak && Math.abs(localX - xOf(peak.timeHours)) <= 5 &&
+        Math.abs(((event.clientY - rect.top) / rect.height) * VIEW_HEIGHT - yOf(peak.remainingPercent)) <= 8) {
+      return peak.timeHours;
+    }
     const clampedX = Math.max(PAD.left, Math.min(PAD.left + PLOT_W, localX));
     const ratio = (clampedX - PAD.left) / PLOT_W;
     return windowStartHours + ratio * spanHours;
@@ -451,7 +459,7 @@ export function SawtoothSvgChart({
           <div className={styles.chartTooltipValue}>
             <span className={styles.providerDot} style={{ background: forecast.color }} />
             <strong>
-              {mode === 'remaining'
+              {hoverSnapshot.value === null ? labels.unknown : mode === 'remaining'
                 ? `${hoverSnapshot.value.toFixed(0)}% / ${hoverSnapshot.capacity}%`
                 : `${hoverSnapshot.value.toFixed(2)}%/h`}
             </strong>
@@ -465,7 +473,7 @@ export function SawtoothSvgChart({
                 <div key={item.id} className={styles.chartTooltipAccountRow}>
                   <span className={styles.chartTooltipAccountName}>{item.label}</span>
                   <span className={styles.chartTooltipAccountVal}>
-                    {mode === 'remaining' ? `${item.value.toFixed(0)}%` : `${item.value.toFixed(2)}%/h`}
+                    {item.value === null ? labels.unknown : mode === 'remaining' ? `${item.value.toFixed(0)}%` : `${item.value.toFixed(2)}%/h`}
                   </span>
                 </div>
               ))}
@@ -586,6 +594,11 @@ export function SawtoothSvgChart({
             />
           )}
 
+          {peak && peak.remainingPercent > 0 && (
+            <circle cx={xOf(peak.timeHours)} cy={yOf(peak.remainingPercent)}
+              r="3.5" fill={forecast.color} aria-label={`${peak.remainingPercent}%`} />
+          )}
+
           {/* Primary dashed projected sawtooth curve */}
           {memoizedPaths.futureLine && (
             <path
@@ -702,14 +715,14 @@ export function SawtoothSvgChart({
               y2={PAD.top + PLOT_H}
               className={styles.crosshairLine}
             />
-            <circle
+            {hoverSnapshot.value !== null && <circle
               cx={xOf(hoverSnapshot.hour)}
               cy={yOf(hoverSnapshot.value)}
               r="4.5"
               fill={forecast.color}
               stroke="var(--app-surface)"
               strokeWidth="2"
-            />
+            />}
           </g>
         )}
       </svg>

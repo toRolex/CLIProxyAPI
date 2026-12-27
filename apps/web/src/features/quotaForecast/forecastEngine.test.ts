@@ -347,7 +347,7 @@ describe('immutable pooled history', () => {
     const accounts = makeCodexAccounts();
     accounts[1]!.historyPoints![0]!.resetMs = BASE_NOW_MS - 8 * HOUR_MS;
     expect(pool(accounts).pastCurve.map(p => [p.remainingPercent, p.capacityPercent, p.gapBefore, p.addedCapacity])).toEqual([
-      [144, 200, true, 0], [49, 100, true, 0], [120, 200, false, 0],
+      [144, 200, true, 0], [49, 100, true, 0], [120, 200, true, 0],
     ]);
   });
 });
@@ -383,4 +383,33 @@ it('drops late pre-reset replies only when a rebound confirms the glitch', () =>
     remainingPercent, resetMs, timestampMs: BASE_NOW_MS + i * 1000,
   }));
   expect(cleanWeeklyHistory(readings).map(p => p.remainingPercent)).toEqual([100, 100, 100, 99]);
+});
+
+it('marks a missing relay unknown, preserves a real zero and restores the measured 199% peak', () => {
+  const [primary, kid] = makeCodexAccounts();
+  const start = BASE_NOW_MS - 2 * HOUR_MS;
+  primary!.historyPoints = [
+    { timestampMs: start, remainingPercent: 100 },
+    { timestampMs: start + HOUR_MS, remainingPercent: 99 },
+    { timestampMs: BASE_NOW_MS, remainingPercent: 98 },
+  ];
+  kid!.historyPoints = [
+    { timestampMs: start, remainingPercent: 0, validUntilMs: start + 900_000 },
+    { timestampMs: start + HOUR_MS + 3000, remainingPercent: 100 },
+  ];
+  const f = buildProviderPoolForecast({provider:'codex', accounts:[primary!, kid!],
+    nowMs:BASE_NOW_MS, routingPolicy:'soonest-reset-first'});
+  expect(f.pastCurve[0]?.remainingPercent).toBe(100);
+  expect(f.pastCurve.find(p => p.timestampMs === start + HOUR_MS)?.incomplete).toBe(true);
+  expect(f.pastCurve.find(p => p.remainingPercent === 199)).toMatchObject({capacityPercent:200, gapBefore:true});
+  expect(f.accountTraces[1]!.pastCurve.map(p=>p.remainingPercent)).toEqual([0,100,100]);
+});
+
+it('ignores late replies from an older weekly cycle and deduplicates the same instant', () => {
+  const t = BASE_NOW_MS;
+  const resetMs = t + 7 * 24 * HOUR_MS;
+  const fresh = { timestampMs: t, remainingPercent: 100, resetMs };
+  expect(cleanWeeklyHistory([fresh, {...fresh, resetMs: resetMs + 1000},
+    { timestampMs: t + 1000, remainingPercent: 0, resetMs: resetMs - HOUR_MS },
+  ]).map(p => p.remainingPercent)).toEqual([100]);
 });

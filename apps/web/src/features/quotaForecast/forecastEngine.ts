@@ -74,6 +74,7 @@ export type BurnWindowHours = 1 | 3 | 6 | 24;
 export type HistorySourceKind = 'observed' | 'unavailable';
 
 export interface ObservedQuotaPoint {
+  validUntilMs?: number;
   resetMs?: number;
   timestampMs: number;
   remainingPercent: number;
@@ -119,6 +120,7 @@ export interface ForecastAccount {
 }
 
 export interface CurvePoint {
+  incomplete?: boolean;
   gapBefore?: boolean;
   capacityPercent?: number;
   addedCapacity?: number;
@@ -374,7 +376,7 @@ export function buildProviderPoolForecast(
   const seen = new Set<string>();
   const windowStart = new Map<CurvePoint[], number>();
   const expiresAt = (point: ObservedQuotaPoint) =>
-    Math.min(point.timestampMs + 24 * HOUR_MS, point.resetMs || Infinity);
+    Math.min(point.timestampMs + 24 * HOUR_MS, point.resetMs || Infinity, point.validUntilMs ?? Infinity);
 
   for (const [timestampMs, batch] of [...observations].sort(([a], [b]) => a - b)) {
     let gapBefore = pastCurve.length === 0;
@@ -395,6 +397,8 @@ export function buildProviderPoolForecast(
       latest.set(id, point);
     }
     if (timestampMs < pastWindowStartMs || !latest.size) continue;
+    const incomplete = latest.size < seen.size;
+    const resumed = pastCurve[pastCurve.length - 1]?.incomplete && !incomplete;
     const append = (curve: CurvePoint[], remainingPercent: number) => {
       // Use a trailing hour, so two accounts reporting milliseconds apart cannot spike the rate.
       let start = changed ? curve.length : windowStart.get(curve) ?? 0;
@@ -403,9 +407,11 @@ export function buildProviderPoolForecast(
       const prev = curve[start];
       const elapsed = prev ? Math.max(1, (timestampMs - prev.timestampMs) / HOUR_MS) : 1;
       const pool = curve === pastCurve;
-      const disconnected = gapBefore || (!pool && curve[curve.length - 1]?.timestampMs !== pastCurve[pastCurve.length - 1]?.timestampMs);
+      const disconnected = pool
+        ? gapBefore || Boolean(resumed)
+        : !curve.length || curve[curve.length - 1]?.timestampMs !== pastCurve[pastCurve.length - 1]?.timestampMs;
       curve.push({
-        ...(pool ? { capacityPercent: latest.size * 100, addedCapacity } : {}),
+        ...(pool ? { capacityPercent: latest.size * 100, addedCapacity, incomplete } : {}),
         timestampMs, timeHours: (timestampMs - nowMs) / HOUR_MS, remainingPercent, gapBefore: disconnected,
         drainRatePerHour: prev && !gapBefore ? Math.max(0, prev.remainingPercent - remainingPercent) / elapsed : 0,
       });
