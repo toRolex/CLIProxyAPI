@@ -1596,3 +1596,116 @@ func TestImagesStreamKeepAliveDoesNotSplitCompletedEventMidLine_Issue7330(t *tes
 		}
 	})
 }
+
+func TestCodexBuiltinImageModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, turn, model, want string
+		disabled, multipart, reject   bool
+	}{
+		{name: "generation", path: imagesGenerationsPath, turn: "turn-1", model: "gpt-image-2", want: "gpt-image-2.6"},
+		{name: "edit", path: imagesEditsPath, turn: "turn-2", model: "gpt-image-2", want: "gpt-image-2.6"},
+		{name: "file upload", path: imagesEditsPath, turn: "turn-3", model: "gpt-image-2", want: "gpt-image-2.6", multipart: true},
+		{name: "disabled", path: imagesGenerationsPath, turn: "turn-4", model: "gpt-image-2", want: "gpt-image-2", disabled: true},
+		{name: "other client", path: imagesGenerationsPath, model: "gpt-image-2", want: "gpt-image-2"},
+		{name: "blank marker", path: imagesEditsPath, turn: "  ", model: "gpt-image-2", want: "gpt-image-2"},
+		{name: "explicit model", path: imagesEditsPath, turn: "turn-5", model: "gpt-image-2.5", want: "gpt-image-2.5"},
+		{name: "missing model", path: imagesGenerationsPath, turn: "turn-6", want: "gpt-image-2"},
+		{name: "other path", path: "/other/v1/images/generations", turn: "turn-7", model: "gpt-image-2", want: "gpt-image-2"},
+		{name: "no downgrade", path: imagesGenerationsPath, turn: "turn-8", model: "gpt-image-2", want: "gpt-image-2.6", reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgText := "config-version: 8\n"
+			if !tc.disabled {
+				cfgText += "multimedia:\n  codex-builtin-image-model: gpt-image-2.6\n"
+			}
+			cfg, err := internalconfig.ParseConfigBytes([]byte(cfgText))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			var mu sync.Mutex
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, errRead := io.ReadAll(r.Body)
+				if errRead != nil {
+					t.Error(errRead)
+					return
+				}
+				mu.Lock()
+				calls = append(calls, ojson.GetBytesNoCopy(b, "model").String())
+				mu.Unlock()
+				if tc.path == imagesEditsPath && !strings.HasSuffix(ojson.GetBytesNoCopy(b, "images.0.image_url").String(), ";base64,cG5nLWRhdGE=") {
+					t.Errorf("reference lost: %s", b)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.reject {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":{"message":"model rejected","type":"invalid_request_error"}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"created":1700000000,"data":[{"b64_json":"AA=="}]}`)
+			}))
+			defer upstream.Close()
+			manager := coreauth.NewManager(nil, nil, nil)
+			manager.SetConfig(cfg)
+			manager.RegisterExecutor(runtimeexecutor.NewCodexAutoExecutor(cfg))
+			auth := &coreauth.Auth{ID: "builtin-image-test", Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"api_key": "test-key", "base_url": upstream.URL}}
+			if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+				t.Fatal(errRegister)
+			}
+			registry.GetGlobalRegistry().RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: "gpt-image-2"}, {ID: "gpt-image-2.5"}, {ID: "gpt-image-2.6"}})
+			defer registry.GetGlobalRegistry().UnregisterClient(auth.ID)
+			manager.RefreshSchedulerEntry(auth.ID)
+			h := NewOpenAIAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager))
+			var body bytes.Buffer
+			ct := "application/json"
+			if tc.multipart {
+				w := multipart.NewWriter(&body)
+				if err = w.WriteField("prompt", "test"); err != nil {
+					t.Fatal(err)
+				}
+				if err = w.WriteField("model", tc.model); err != nil {
+					t.Fatal(err)
+				}
+				part, errPart := w.CreateFormFile("image[]", "ref.png")
+				if errPart != nil {
+					t.Fatal(errPart)
+				}
+				if _, err = io.WriteString(part, "png-data"); err != nil {
+					t.Fatal(err)
+				}
+				if err = w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				ct = w.FormDataContentType()
+			} else {
+				doc := ojson.NewDoc([]byte(`{"prompt":"test"}`))
+				if tc.model != "" {
+					_ = doc.Set("model", tc.model)
+				}
+				if tc.path == imagesEditsPath {
+					_ = doc.Set("images.0.image_url", "data:image/png;base64,cG5nLWRhdGE=")
+				}
+				body.Write(doc.Bytes())
+			}
+			resp := performImagesEndpointRequest(t, tc.path, ct, &body, func(c *gin.Context) {
+				if tc.turn != "" {
+					c.Request.Header.Set("X-Codex-Image-Turn-Id", tc.turn)
+				}
+				if tc.path == imagesEditsPath {
+					h.ImagesEdits(c)
+				} else {
+					h.ImagesGenerations(c)
+				}
+			})
+			wantStatus := http.StatusOK
+			if tc.reject {
+				wantStatus = http.StatusBadRequest
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if resp.Code != wantStatus || len(calls) != 1 || calls[0] != tc.want {
+				t.Fatalf("status %d, upstream models %v, want %d and %s: %s", resp.Code, calls, wantStatus, tc.want, resp.Body.String())
+			}
+		})
+	}
+}
