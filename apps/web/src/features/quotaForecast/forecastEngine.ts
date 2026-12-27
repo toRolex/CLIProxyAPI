@@ -375,8 +375,11 @@ export function buildProviderPoolForecast(
   const pastCurve: CurvePoint[] = [];
   const seen = new Set<string>();
   const windowStart = new Map<CurvePoint[], number>();
-  const expiresAt = (point: ObservedQuotaPoint) =>
-    Math.min(point.timestampMs + 24 * HOUR_MS, point.resetMs || Infinity, point.validUntilMs ?? Infinity);
+  const expiresAt = (point: ObservedQuotaPoint) => {
+    if (point.validUntilMs !== undefined) return Math.min(point.validUntilMs, point.resetMs || Infinity);
+    if (point.resetMs && point.resetMs > point.timestampMs) return point.resetMs;
+    return Math.min(point.timestampMs + 24 * HOUR_MS, point.resetMs || Infinity);
+  };
 
   for (const [timestampMs, batch] of [...observations].sort(([a], [b]) => a - b)) {
     let gapBefore = pastCurve.length === 0;

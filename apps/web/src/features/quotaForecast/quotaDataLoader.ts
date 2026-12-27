@@ -41,8 +41,10 @@ import {
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
+const RELAY_FRESH_MS = 15 * 60_000;
+const RESET_REBOUND_MS = 30 * 60_000;
 const CACHE_FRESH_MS = 60_000;
-const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v6';
+const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v7';
 
 interface QuotaForecastCacheEntry {
   cacheKey: string;
@@ -313,22 +315,12 @@ const pickWeeklySnapshotWindow = (
   return [...windows].sort((a, b) => (b.duration_seconds ?? 0) - (a.duration_seconds ?? 0))[0] ?? null;
 };
 
-const pickFiveHourSnapshotWindow = (
-  windows: AccountQuotaSnapshotWindow[]
-): AccountQuotaSnapshotWindow | null => {
-  return (
-    windows.find((w) => {
-      const dur = w.duration_seconds ?? 0;
-      if (dur >= 5 * 86400) return false;
-      const kind = `${w.window_kind} ${w.provider_window_id}`.toLowerCase();
-      if (kind.includes('week') || kind.includes('7d')) return false;
-      return (
-        kind.includes('5h') ||
-        kind.includes('five_hour') ||
-        (dur > 0 && dur <= 6 * 3600)
-      );
-    }) ?? null
-  );
+const isFiveHourSnapshotWindow = (w: AccountQuotaSnapshotWindow): boolean => {
+  const dur = w.duration_seconds ?? 0;
+  if (dur >= 5 * 86400) return false;
+  const kind = `${w.window_kind} ${w.provider_window_id}`.toLowerCase();
+  if (kind.includes('week') || kind.includes('7d')) return false;
+  return kind.includes('5h') || kind.includes('five_hour') || (dur > 0 && dur <= 6 * 3600);
 };
 
 interface RawQuotaWindowLike {
@@ -593,6 +585,19 @@ const matchKeyTokens = (value?: string | null): string[] => {
   return tokens;
 };
 
+export function isCodexQuotaUnknown({
+  observedAtMs, resetsAtMs, nowMs, requiresFreshPoll,
+}: {
+  observedAtMs: number | undefined;
+  resetsAtMs: number | null;
+  nowMs: number;
+  requiresFreshPoll: boolean;
+}): boolean {
+  if (!observedAtMs || (resetsAtMs !== null && resetsAtMs <= nowMs)) return true;
+  if (requiresFreshPoll) return nowMs - observedAtMs > RELAY_FRESH_MS;
+  return resetsAtMs === null && nowMs - observedAtMs > DAY_MS;
+}
+
 export function cleanWeeklyHistory(points: ObservedQuotaPoint[]): ObservedQuotaPoint[] {
   const series: ObservedQuotaPoint[] = [];
   let latestReset = 0;
@@ -606,10 +611,10 @@ export function cleanWeeklyHistory(points: ObservedQuotaPoint[]): ObservedQuotaP
   // A pre-reset response can arrive after the first post-reset reading.
   // Remove only dips confirmed by a rebound in the same reset window.
   return series.filter((point, i) => {
-    if (!point.resetMs || Math.abs(point.timestampMs - (point.resetMs - WEEK_MS)) > 5 * 60_000) return true;
+    if (!point.resetMs || Math.abs(point.timestampMs - (point.resetMs - WEEK_MS)) > RESET_REBOUND_MS) return true;
     for (let j = i + 1; j < series.length; j++) {
       const next = series[j]!;
-      if (next.timestampMs - point.timestampMs > 5 * 60_000) break;
+      if (next.timestampMs - point.timestampMs > RESET_REBOUND_MS) break;
       if (next.resetMs && Math.abs(next.resetMs - point.resetMs) < 60_000 &&
           next.remainingPercent > point.remainingPercent) return false;
     }
@@ -638,8 +643,17 @@ export const computeWindowedBurnRate = (
   const anchors = points.filter(p => p.timestampMs <= cutoffMs);
   const before = anchors[anchors.length - 1];
   const first = points.find(p => p.timestampMs >= cutoffMs);
-  if (before && cutoffMs - before.timestampMs <= HOUR_MS) {
-    return Math.max(0, before.remainingPercent - remaining7d) / windowHours;
+  if (before) {
+    if (!first) {
+      return Math.max(0, before.remainingPercent - remaining7d) /
+        Math.max(windowHours, (nowMs - before.timestampMs) / HOUR_MS);
+    }
+    const atCutoff = first.timestampMs === before.timestampMs
+      ? before.remainingPercent
+      : before.remainingPercent +
+        ((cutoffMs - before.timestampMs) / (first.timestampMs - before.timestampMs)) *
+        (first.remainingPercent - before.remainingPercent);
+    return Math.max(0, atCutoff - remaining7d) / windowHours;
   }
   if (first && first.timestampMs < nowMs) {
     return Math.max(0, first.remainingPercent - remaining7d) /
@@ -1409,8 +1423,10 @@ export async function loadLiveQuotaDataset(params: {
   // Normalize each seed into a ForecastAccount.
   const accounts: ForecastAccount[] = seeds.map((seed) => {
     const snapshotWindows = quotaSnapshotMap.get(seed.id) ?? [];
-    const weeklyWin = pickWeeklySnapshotWindow(snapshotWindows);
-    const fiveHourWin = pickFiveHourSnapshotWindow(snapshotWindows);
+    const weeklyWin = pickWeeklySnapshotWindow(
+      seed.provider === 'codex' ? snapshotWindows.filter(w => !isFiveHourSnapshotWindow(w)) : snapshotWindows
+    );
+    const fiveHourWin = snapshotWindows.find(isFiveHourSnapshotWindow);
 
     const matchingHeaders = allTelemetrySnaps
       .filter((snap) =>
@@ -1435,7 +1451,7 @@ export async function loadLiveQuotaDataset(params: {
         if (series.auth_index === 'relay:kid' && seed.kidRelay) {
           const latest = series.points[series.points.length - 1];
           if (latest && latest.reset_ms && latest.reset_ms > nowMs &&
-              latest.timestamp_ms <= nowMs + 60_000 && nowMs - latest.timestamp_ms <= 15 * 60_000) {
+              latest.timestamp_ms <= nowMs + 60_000 && nowMs - latest.timestamp_ms <= RELAY_FRESH_MS) {
             liveQuotaBySeedId.set(seed.id, {
               remaining7d: latest.remaining_percent, resetsAtMs: latest.reset_ms,
               observedAtMs: latest.timestamp_ms, planType: null, remaining5h: null,
@@ -1446,7 +1462,7 @@ export async function loadLiveQuotaDataset(params: {
           // Local kid readings supersede duplicate proxy headers from both relay indices.
           if (relayStart && series.auth_index !== 'relay:kid' && point.timestamp_ms >= relayStart) continue;
           if (point.timestamp_ms <= nowMs) rawHistoryPoints.push({
-            validUntilMs: seed.kidRelay ? point.timestamp_ms + 15 * 60_000 : undefined,
+            validUntilMs: seed.kidRelay ? point.timestamp_ms + RELAY_FRESH_MS : undefined,
             timestampMs: point.timestamp_ms, remainingPercent: point.remaining_percent, resetMs: point.reset_ms,
           });
         }
@@ -1471,6 +1487,21 @@ export async function loadLiveQuotaDataset(params: {
       }
     }
 
+    // Idle accounts can fall out of the bounded header snapshot before their weekly reset.
+    const weeklyPoints = seed.provider === 'codex' ? cleanWeeklyHistory(rawHistoryPoints) : null;
+    const latest = weeklyPoints?.[weeklyPoints.length - 1];
+    if (latest && latest.timestampMs <= nowMs &&
+        (!seed.kidRelay || nowMs - latest.timestampMs <= RELAY_FRESH_MS) &&
+        (!latestHeaderInfo || latest.timestampMs > latestHeaderInfo.observedAtMs)) {
+      latestHeaderInfo = {
+        remaining7d: latest.remainingPercent,
+        resetsAtMs: latest.resetMs ?? null,
+        remaining5h: latestHeaderInfo?.remaining5h ?? null,
+        planType: latestHeaderInfo?.planType ?? null,
+        observedAtMs: latest.timestampMs,
+      };
+    }
+
     const snapshotRemaining7d = weeklyWin
       ? typeof weeklyWin.remaining_percent === 'number'
         ? clampPercent(weeklyWin.remaining_percent)
@@ -1490,15 +1521,15 @@ export async function loadLiveQuotaDataset(params: {
     const liveQuota = liveQuotaBySeedId.get(seed.id) ?? null;
 
     const resolvedQuota = resolveEffectiveQuotaState({
-      snapshot: weeklyWin
+      snapshot: weeklyWin || fiveHourWin
         ? {
             remaining7d: snapshotRemaining7d,
-            resetsAtMs: weeklyWin.cycle_end_ms ?? weeklyWin.current_cycle?.scheduled_end_ms ?? null,
-            cycleStartMs: weeklyWin.cycle_start_ms ?? weeklyWin.current_cycle?.actual_start_ms ?? null,
+            resetsAtMs: weeklyWin?.cycle_end_ms ?? weeklyWin?.current_cycle?.scheduled_end_ms ?? null,
+            cycleStartMs: weeklyWin?.cycle_start_ms ?? weeklyWin?.current_cycle?.actual_start_ms ?? null,
             remaining5h: snapshotRemaining5h,
-            planType: weeklyWin.plan_type ?? null,
-            observedAtMs: weeklyWin.observed_at_ms ?? 0,
-            stale: weeklyWin.stale,
+            planType: weeklyWin?.plan_type ?? fiveHourWin?.plan_type ?? null,
+            observedAtMs: weeklyWin?.observed_at_ms ?? 0,
+            stale: weeklyWin?.stale,
           }
         : null,
       header: latestHeaderInfo,
@@ -1522,11 +1553,10 @@ export async function loadLiveQuotaDataset(params: {
 
     const observedAtMs = usedLiveOverride ? liveQuota?.observedAtMs :
       Math.max(latestHeaderInfo?.observedAtMs ?? 0, weeklyWin?.observed_at_ms ?? 0) || undefined;
-    const quotaUnknown = seed.provider === 'codex' && (!observedAtMs ||
-      nowMs - observedAtMs > 15 * 60_000 || (resetsAtMs !== null && resetsAtMs <= nowMs));
-    const historyPoints = seed.provider === 'codex'
-      ? cleanWeeklyHistory(rawHistoryPoints)
-      : downsampleObservedHistory(rawHistoryPoints);
+    const quotaUnknown = seed.provider === 'codex' && isCodexQuotaUnknown({
+      observedAtMs, resetsAtMs, nowMs, requiresFreshPoll: Boolean(seed.kidRelay),
+    });
+    const historyPoints = weeklyPoints ?? downsampleObservedHistory(rawHistoryPoints);
 
     // If live upstream API confirms quota is available again, do not display a stale 429 exhaustion error.
     const rawErrorSummary = seed.lastErrorSummary ?? latestHeaderError;
