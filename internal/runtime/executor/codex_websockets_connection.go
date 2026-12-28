@@ -149,9 +149,10 @@ func mapCodexWebsocketReadError(err error) error {
 	return err
 }
 
-// codexWebsocketTurnTransportError turns a transport loss (EOF, reset, close 1006) into
-// the turn error that keeps the downstream websocket open. Status, policy and other
-// close codes are returned unchanged and keep ending the downstream socket.
+// codexWebsocketTurnTransportError turns a transient transport/server restart loss
+// (EOF, reset, close 1001/1006/1012/1013/1014) into the turn error that keeps the
+// downstream websocket open. Status, policy and other close codes are returned
+// unchanged and keep ending the downstream socket.
 func codexWebsocketTurnTransportError(err error) error {
 	if err == nil || cliproxyexecutor.IsUpstreamWebsocketTurnError(err) {
 		return err
@@ -162,7 +163,13 @@ func codexWebsocketTurnTransportError(err error) error {
 	}
 	var closeErr *websocket.CloseError
 	if errors.As(err, &closeErr) {
-		if closeErr.Code != websocket.CloseAbnormalClosure {
+		switch closeErr.Code {
+		case websocket.CloseGoingAway,
+			websocket.CloseAbnormalClosure,
+			websocket.CloseServiceRestart,
+			websocket.CloseTryAgainLater,
+			1014:
+		default:
 			return err
 		}
 	} else if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) &&
