@@ -41,12 +41,12 @@ import {
 import { SawtoothSvgChart, type ForecastChartMode } from './SawtoothSvgChart';
 import styles from './QuotaForecastPage.module.scss';
 
-const BURN_WINDOWS: readonly BurnWindowHours[] = [1, 3, 6, 24];
-const DEFAULT_PAST_VIEW_HOURS = 4 * 24;
-const DEFAULT_FUTURE_VIEW_HOURS = 7 * 24;
+const BURN_WINDOWS: readonly BurnWindowHours[] = [1, 3, 6];
+const DEFAULT_PAST_VIEW_HOURS = 3 * 24;
+const DEFAULT_FUTURE_VIEW_HOURS = 10 * 24;
 const PAN_STEP_HOURS = 3 * 24;
 const MIN_VIEW_START_HOURS = -7 * 24;
-const MAX_VIEW_END_HOURS = 10 * 24;
+const MAX_VIEW_END_HOURS = DEFAULT_FUTURE_VIEW_HOURS;
 
 interface UsageMultiplierOption {
   value: number;
@@ -62,12 +62,13 @@ const USAGE_MULTIPLIERS: readonly UsageMultiplierOption[] = [
 ];
 
 const formatDurationHours = (hours: number): string => {
-  if (hours <= 0.05) return '0h';
-  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
-  if (hours < 24) return `${hours.toFixed(hours < 10 ? 1 : 0)}h`;
-  const days = Math.floor(hours / 24);
-  const remH = Math.round(hours - days * 24);
-  return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+  const minutes = Math.max(0, Math.round(hours * 60));
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) {
+    return `${Math.floor(minutes / 60)}h` + (minutes % 60 ? ` ${minutes % 60}m` : '');
+  }
+  const rounded = Math.round(minutes / 60);
+  return `${Math.floor(rounded / 24)}d` + (rounded % 24 ? ` ${rounded % 24}h` : '');
 };
 
 const formatResetClock = (timestampMs: number | null, nowMs: number): string => {
@@ -98,14 +99,20 @@ const persistedUiState: {
   selectedProvider: 'all',
   selectedModel: '',
   chartMode: 'remaining',
-  burnWindow: 24,
+  burnWindow: 3,
   usageMultiplier: 1.0,
   showEmails: false,
   panOffsetHours: 0,
 };
 
 export function QuotaForecastPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const clock = useMemo(
+    () => new Intl.DateTimeFormat(i18n.language, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }),
+    [i18n.language]
+  );
   const managementKey = useAuthStore((state) => state.managementKey);
   const featureAvailability = usePanelFeatureAvailability();
   const codexQuotaStore = useQuotaStore((state) => state.codexQuota);
@@ -669,7 +676,7 @@ export function QuotaForecastPage() {
       usageMultiplier,
       burnWindowHours: burnWindow,
       pastDays: 7,
-      futureDays: 10,
+      futureDays: DEFAULT_FUTURE_VIEW_HOURS / 24,
     });
   }, [burnWindow, dataset, usageMultiplier]);
 
@@ -1369,6 +1376,7 @@ export function QuotaForecastPage() {
                   <button
                     key={win}
                     type="button"
+                    aria-pressed={burnWindow === win}
                     className={`${styles.segBtn} ${burnWindow === win ? styles.segBtnActive : ''}`}
                     onClick={() => setBurnWindow(win)}
                   >
@@ -1449,80 +1457,64 @@ export function QuotaForecastPage() {
                             })}
                       </span>
                     </div>
-                    <div className={`${styles.poolMeta} ${styles.tabular}`}>
-                      {pool.exhaustedAccountCount > 0 && (
-                        <span className={styles.exhaustedNote}>
-                          {t('quota_forecast.already_exhausted', {
-                            defaultValue: '{{count}} exhausted',
-                            count: pool.exhaustedAccountCount,
-                          })}
-                        </span>
-                      )}
-                      {pool.firstEmptyAccount ? (
-                        <span>
-                          {t('quota_forecast.first_empty', {
-                            defaultValue: 'Next empty: {{account}} (in {{duration}})',
-                            account: showEmails
-                              ? pool.firstEmptyAccount.alias
-                              : pool.firstEmptyAccount.maskedLabel,
-                            duration: formatDurationHours(pool.firstEmptyAccount.emptyAtHours),
-                          })}
-                        </span>
-                      ) : (
-                        <span>
-                          {t('quota_forecast.no_empty_projected', {
-                            defaultValue: 'No account depletion projected in 10d window',
-                          })}
-                        </span>
-                      )}
+                    <div className={`${styles.poolBalance} ${styles.tabular}`}>
+                      <strong>{pool.poolCapacityPercent ? Math.round(pool.currentPoolRemainingPercent) + '%' : '—'}</strong>
+                      <span>/ {pool.poolCapacityPercent}%</span>
+                      {pool.accounts.some((a) => a.capacityPercent === 250 && !a.disabled && !a.quotaUnknown) && <span>Pro Max ×2.5</span>}
                     </div>
-                  </div>
-
-                  <div className={styles.poolStats}>
-                    <div className={styles.statItem}>
+                    {pool.reservedPercent > 0 && (
                       <span className={styles.statLabel}>
-                        {t('quota_forecast.pool_remaining', { defaultValue: 'Pool 7D' })}
-                      </span>
-                      <span className={`${styles.statValue} ${styles.tabular}`}>
-                        {pool.poolCapacityPercent ? (100 * pool.currentPoolRemainingPercent / pool.poolCapacityPercent).toFixed(0) + '%' : '—'}
-                        <span className={styles.statUnit}> · {pool.currentPoolRemainingPercent.toFixed(0)} / {pool.poolCapacityPercent}%</span>
-                      </span>
-                    </div>
-                    <div className={styles.statItem}>
-                      <span className={styles.statLabel}>
-                        {t('quota_forecast.burn_metric', {
-                          defaultValue: 'Burn ({{window}}H)',
-                          window: burnWindow,
+                        {t('quota_forecast.protected_pool', {
+                          usable: Math.round(pool.usableRemainingPercent),
+                          reserve: pool.reservedPercent,
                         })}
                       </span>
-                      <span className={`${styles.statValue} ${styles.tabular}`}>
-                        {pool.effectiveBurnRatePerHour.toFixed(2)}%/h
+                    )}
+                  </div>
+                  <div className={`${styles.poolStats} ${styles.tabular}`}>
+                    <div className={styles.statItem}>
+                      <span className={styles.statLabel}>{t('quota_forecast.pool_empty')}</span>
+                      <span className={styles.statValue}>
+                        {!pool.activeAccountCount ? '—' : pool.poolEmptyAtMs !== null
+                          ? clock.format(pool.poolEmptyAtMs)
+                          : pool.baseBurnRatePerHour > 0 ? t('quota_forecast.sustains') : t('quota_forecast.no_burn')}
                       </span>
+                      {pool.poolEmptyAtHours !== null && (
+                        <span className={styles.statLabel}>{formatDurationHours(pool.poolEmptyAtHours)}</span>
+                      )}
+                    </div>
+                    <div className={styles.statItem}>
+                      <span className={styles.statLabel}>{t('quota_forecast.first_limit')}</span>
+                      <span className={styles.statValue}>
+                        {pool.firstEmptyAccount ? formatDurationHours(pool.firstEmptyAccount.emptyAtHours) : '—'}
+                      </span>
+                      {pool.firstEmptyAccount && (
+                        <span className={styles.statLabel}>
+                          {showEmails ? pool.firstEmptyAccount.alias : pool.firstEmptyAccount.maskedLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className={styles.statItem}>
+                      <span className={styles.statLabel}>{t('quota_forecast.next_reset')}</span>
+                      <span className={styles.statValue}>
+                        {pool.nextReset ? `+${Math.round(pool.nextReset.restoredPercent)}%` : '—'}
+                      </span>
+                      {pool.nextReset && (
+                        <span className={styles.statLabel}>{clock.format(pool.nextReset.resetAtMs)}</span>
+                      )}
                     </div>
                     <div className={styles.statItem}>
                       <span className={styles.statLabel}>
-                        {t('quota_forecast.pool_empty', { defaultValue: 'Pool Empty' })}
+                        {t('quota_forecast.burn_metric', { window: burnWindow })}
                       </span>
-                      <span
-                        className={`${styles.statValue} ${styles.tabular} ${
-                          pool.poolEmptyAtHours !== null
-                            ? styles.statValueDanger
-                            : styles.statValueGood
-                        }`}
-                      >
-                        {pool.poolEmptyAtHours !== null
-                          ? formatDurationHours(pool.poolEmptyAtHours)
-                          : t('quota_forecast.sustains', { defaultValue: 'Sustains 10d+' })}
+                      <span className={styles.statValue}>
+                        {pool.activeAccountCount ? pool.baseBurnRatePerHour.toFixed(2) + '%/h' : '—'}
                       </span>
-                    </div>
-                    <div className={styles.statItem}>
-                      <span className={styles.statLabel}>
-                        {t('quota_forecast.next_reset', { defaultValue: 'Next Reset' })}
-                      </span>
-                      <span className={`${styles.statValue} ${styles.tabular}`}>
-                        {pool.nextReset ? formatDurationHours(pool.nextReset.inHours) : '—'}
-                        {pool.nextReset && <span className={styles.statUnit}> +100%</span>}
-                      </span>
+                      {usageMultiplier !== 1 && pool.activeAccountCount > 0 && (
+                        <span className={styles.statLabel}>
+                          {t('quota_forecast.projected')} {pool.effectiveBurnRatePerHour.toFixed(2)}%/h
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>

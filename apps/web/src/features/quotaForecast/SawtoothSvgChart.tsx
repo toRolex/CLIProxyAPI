@@ -50,14 +50,6 @@ const formatTooltipDateTime = (timestampMs: number): string => {
   });
 };
 
-const formatCompactDuration = (hours: number): string => {
-  if (hours <= 0.05) return 'now';
-  if (hours < 24) return `${hours.toFixed(hours < 10 ? 1 : 0)}h`;
-  const days = Math.floor(hours / 24);
-  const remH = Math.round(hours - days * 24);
-  return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
-};
-
 const historicalPointAt = (points: CurvePoint[], hour: number) => {
   let lo = 0;
   let hi = points.length;
@@ -380,6 +372,9 @@ export function SawtoothSvgChart({
     forecast.poolEmptyAtHours >= windowStartHours &&
     forecast.poolEmptyAtHours <= windowEndHours;
 
+  const emptyY = yOf(forecast.reservedPercent);
+  const emptyX = xOf(forecast.poolEmptyAtHours ?? 0);
+  const labelOnLeft = emptyX > PAD.left + PLOT_W - 146;
   const activeHour = pinnedHour ?? hoverHour;
 
   const hoverSnapshot = useMemo(() => {
@@ -673,7 +668,7 @@ export function SawtoothSvgChart({
         })}
 
         {/* Sawtooth reset jump annotations (+100%, etc.) */}
-        {visibleResets.slice(0, 8).map((ev, index) => {
+        {visibleResets.map((ev, index) => {
           const x = xOf(ev.timeHours);
           const yTop = yOf(ev.afterPoolPercent);
           const labelY = Math.max(PAD.top - 8, yTop - 9);
@@ -693,30 +688,30 @@ export function SawtoothSvgChart({
                 className={styles.resetAnnotation}
                 fill={forecast.color}
               >
-                +{Math.round(ev.accountRestoredPercent)}%
+                +{Math.round(ev.poolDeltaPercent)}%
               </text>
             </g>
           );
         })}
 
         {/* Pool Empty ring marker */}
-        {emptyMarkerInWindow && forecast.poolEmptyAtHours !== null && (
+        {emptyMarkerInWindow && forecast.poolEmptyAtHours !== null && forecast.poolEmptyAtMs !== null && (
           <g>
             <circle
-              cx={xOf(forecast.poolEmptyAtHours)}
-              cy={yOf(0)}
+              cx={emptyX}
+              cy={emptyY}
               r="5"
               fill="var(--app-surface)"
               stroke="#f87171"
               strokeWidth="2"
             />
             <text
-              x={Math.min(PAD.left + PLOT_W - 46, Math.max(PAD.left + 46, xOf(forecast.poolEmptyAtHours) + 22))}
-              y={yOf(0) - 11}
-              textAnchor="middle"
+              x={emptyX + (labelOnLeft ? -8 : 8)}
+              y={emptyY - 11}
+              textAnchor={labelOnLeft ? 'end' : 'start'}
               className={styles.emptyAnnotation}
             >
-              {labels.empty} {formatCompactDuration(forecast.poolEmptyAtHours)}
+              {labels.empty} {formatTooltipDateTime(forecast.poolEmptyAtMs)}
             </text>
           </g>
         )}
