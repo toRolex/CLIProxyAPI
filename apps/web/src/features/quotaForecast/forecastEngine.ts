@@ -1,3 +1,4 @@
+import { computeWindowedBurnRate } from './weeklyBurn';
 import type { AuthFileItem, GeminiKeyConfig, ProviderKeyConfig } from '@/types';
 
 export type ForecastProviderKey =
@@ -385,7 +386,7 @@ export function buildProviderPoolForecast(
   const latest = new Map<string, ObservedQuotaPoint>();
   const pastCurve: CurvePoint[] = [];
   const seen = new Set<string>();
-  const windowStart = new Map<CurvePoint[], number>();
+  const windows = new Map<string, ObservedQuotaPoint[]>();
   const expiresAt = (point: ObservedQuotaPoint) => {
     if (point.validUntilMs !== undefined) return Math.min(point.validUntilMs, point.resetMs || Infinity);
     if (point.resetMs && point.resetMs > point.timestampMs) return point.resetMs;
@@ -402,10 +403,12 @@ export function buildProviderPoolForecast(
     }
     const hadHistory = seen.size > 0;
     let addedCapacity = 0;
-    let changed = gapBefore;
+
     for (const [id, point] of batch) {
       if (expiresAt(point) <= timestampMs) continue;
-      if (!latest.has(id)) changed = true;
+      const samples = windows.get(id) ?? [];
+      samples.push(point);
+      windows.set(id, samples);
       if (hadHistory && !seen.has(id)) addedCapacity += capacities.get(id)!;
       seen.add(id);
       latest.set(id, point);
@@ -414,13 +417,7 @@ export function buildProviderPoolForecast(
     const incomplete = latest.size < seen.size;
     const resumed = pastCurve[pastCurve.length - 1]?.incomplete && !incomplete;
     let observedCapacity = 0;
-    const append = (curve: CurvePoint[], remainingPercent: number) => {
-      // Use a trailing hour, so two accounts reporting milliseconds apart cannot spike the rate.
-      let start = changed ? curve.length : windowStart.get(curve) ?? 0;
-      while (start + 1 < curve.length && curve[start + 1]!.timestampMs <= timestampMs - HOUR_MS) start++;
-      windowStart.set(curve, start);
-      const prev = curve[start];
-      const elapsed = prev ? Math.max(1, (timestampMs - prev.timestampMs) / HOUR_MS) : 1;
+    const append = (curve: CurvePoint[], remainingPercent: number, drainRatePerHour: number) => {
       const pool = curve === pastCurve;
       const disconnected = pool
         ? gapBefore || Boolean(resumed)
@@ -428,18 +425,24 @@ export function buildProviderPoolForecast(
       curve.push({
         ...(pool ? { capacityPercent: observedCapacity, addedCapacity, incomplete } : {}),
         timestampMs, timeHours: (timestampMs - nowMs) / HOUR_MS, remainingPercent, gapBefore: disconnected,
-        drainRatePerHour: prev && !gapBefore ? Math.max(0, prev.remainingPercent - remainingPercent) / elapsed : 0,
+        drainRatePerHour,
       });
     };
     let total = 0;
+    let totalRate = 0;
     for (const [id, point] of latest) {
       const remaining = clampPercent(point.remainingPercent);
       const capacity = capacities.get(id)!;
       observedCapacity += capacity;
       total += remaining * capacity / 100;
-      append(pastTracesByAccount.get(id)!, remaining);
+      const samples = windows.get(id)!;
+      const cutoff = timestampMs - burnWindowHours * HOUR_MS;
+      while (samples.length > 1 && samples[1]!.timestampMs <= cutoff) samples.shift();
+      const rate = computeWindowedBurnRate(samples, remaining, 100 - remaining, null, timestampMs, burnWindowHours);
+      totalRate += rate * capacity / 100;
+      append(pastTracesByAccount.get(id)!, remaining, rate);
     }
-    append(pastCurve, total);
+    append(pastCurve, total, totalRate);
   }
   const observedPointCount = pastCurve.length;
   const historySource: HistorySourceKind = observedPointCount ? 'observed' : 'unavailable';

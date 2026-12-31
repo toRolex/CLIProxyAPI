@@ -1,3 +1,4 @@
+import { cleanWeeklyHistory, computeWindowedBurnRate } from './weeklyBurn';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountQuotaSnapshotApi, authFilesApi, monitoringAnalyticsApi } from '@/services/api';
 import { useConfigStore } from '@/stores';
@@ -13,8 +14,6 @@ import {
   extractRemainingFromHeaderSnapshot,
   formatAccountErrorSummary,
   resolveEffectiveQuotaState,
-  computeWindowedBurnRate,
-  cleanWeeklyHistory,
   clearQuotaForecastCache,
   isCodexQuotaUnknown,
   loadLiveQuotaDataset,
@@ -706,4 +705,25 @@ it('replays multiple early weekly resets without treating late replies or clock 
   // Net usage is 20 + 6 + 4 points even when the first deadline was days away.
   expect(computeWindowedBurnRate(samples, 96, 4, second, now, 3)).toBeCloseTo(10);
   expect(computeWindowedBurnRate(samples, 96, 4, null, now, 3)).toBeCloseTo(10);
+});
+
+it('uses the selected window and capacity for observed drain across a reset', () => {
+  const [account] = makeCodexAccounts();
+  const start = BASE_NOW_MS - HOUR_MS;
+  const historyPoints = [
+    { timestampMs: BASE_NOW_MS - 3 * HOUR_MS, remainingPercent: 30, resetMs: start },
+    { timestampMs: start - 500, remainingPercent: 9, resetMs: start },
+    { timestampMs: start, remainingPercent: 100, resetMs: start + 168 * HOUR_MS },
+    { timestampMs: BASE_NOW_MS, remainingPercent: 97, resetMs: start + 168 * HOUR_MS },
+  ];
+  const observed = (burnWindowHours: 1 | 3) => {
+    const forecast = buildProviderPoolForecast({
+      provider: 'codex', nowMs: BASE_NOW_MS, routingPolicy: 'soonest-reset-first',
+      accounts: [{ ...account, historyPoints, planType: 'pro_max', remaining7d: 97 }],
+      burnWindowHours,
+    });
+    return forecast.pastCurve[forecast.pastCurve.length - 1]!.drainRatePerHour;
+  };
+  expect(observed(3)).toBeCloseTo(20);
+  expect(observed(1)).toBeCloseTo(7.5);
 });
