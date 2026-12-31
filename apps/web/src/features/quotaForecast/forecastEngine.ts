@@ -102,6 +102,8 @@ export interface ForecastAccount {
   disabled: boolean;
   quotaUnknown?: boolean;
   priorityTarget?: PriorityMutationTarget;
+  capacityPercent?: number;
+  reservePercent?: number;
   remaining7d: number;
   used7d: number;
   remaining5h: number | null;
@@ -156,6 +158,7 @@ export interface NextResetSummary {
   maskedLabel: string;
   resetAtMs: number;
   inHours: number;
+  restoredPercent: number;
 }
 
 export interface AccountForecastTrace {
@@ -181,6 +184,8 @@ export interface ProviderPoolForecast {
   historySource: HistorySourceKind;
   observedPointCount: number;
   currentPoolRemainingPercent: number;
+  usableRemainingPercent: number;
+  reservedPercent: number;
   baseBurnRatePerHour: number;
   effectiveBurnRatePerHour: number;
   poolEmptyAtHours: number | null;
@@ -239,6 +244,12 @@ export const maskAccountLabel = (raw: string): string => {
   return `${value.slice(0, 4)}…${value.slice(-4)}`;
 };
 
+export const planCapacityPercent = (provider: ForecastProviderKey, planType: string | null) =>
+  provider === 'codex' && /^pro[_ -]max$/i.test(planType?.trim() ?? '') ? 250 : 100;
+
+const capacityOf = (account: ForecastAccount) =>
+  account.capacityPercent ?? planCapacityPercent(account.provider, account.planType);
+
 export const resolveAccountBurnRate = (
   account: ForecastAccount,
   burnWindowHours: BurnWindowHours
@@ -255,10 +266,11 @@ export const resolveAccountBurnRate = (
 interface SimAccountState {
   account: ForecastAccount;
   remaining: number;
+  capacity: number;
+  reserve: number;
   nextResetHours: number | null;
   weight: number;
   priority: number;
-  hasEmptied: boolean;
   trace: CurvePoint[];
 }
 
@@ -284,7 +296,7 @@ const allocateDrainRates = (
   const rates = new Map<string, number>();
   if (poolBurnRatePerHour <= EPS) return rates;
 
-  const available = states.filter((s) => s.remaining > EPS);
+  const available = states.filter((s) => s.remaining > s.reserve + EPS);
   if (available.length === 0) return rates;
 
   // Match CPA highestPriorityAuths semantics: always restrict to the top priority tier first.
@@ -347,9 +359,8 @@ export function buildProviderPoolForecast(
   const horizonHours = Math.max(24, futureDays * 24);
   const safeMultiplier = Number.isFinite(usageMultiplier) && usageMultiplier >= 0 ? usageMultiplier : 1;
 
-  const poolCapacityPercent = poolCount * 100;
-  const healthyAccountCount = activeAccounts.filter((acc) => clampPercent(acc.remaining7d) > EPS).length;
-  const exhaustedAccountCount = poolCount - healthyAccountCount;
+  const capacities = new Map(accounts.map(acc => [acc.id, capacityOf(acc)]));
+  const poolCapacityPercent = activeAccounts.reduce((sum, acc) => sum + capacities.get(acc.id)!, 0);
 
   let baseBurnRatePerHour = 0;
   const pastWindowStartMs = nowMs - pastHours * HOUR_MS;
@@ -357,7 +368,7 @@ export function buildProviderPoolForecast(
   const pastTracesByAccount = new Map<string, CurvePoint[]>();
   for (const acc of activeAccounts) {
     const rate = resolveAccountBurnRate(acc, burnWindowHours);
-    baseBurnRatePerHour += rate;
+    baseBurnRatePerHour += rate * capacities.get(acc.id)! / 100;
   }
   for (const acc of accounts) {
     pastTracesByAccount.set(acc.id, []);
@@ -395,13 +406,14 @@ export function buildProviderPoolForecast(
     for (const [id, point] of batch) {
       if (expiresAt(point) <= timestampMs) continue;
       if (!latest.has(id)) changed = true;
-      if (hadHistory && !seen.has(id)) addedCapacity += 100;
+      if (hadHistory && !seen.has(id)) addedCapacity += capacities.get(id)!;
       seen.add(id);
       latest.set(id, point);
     }
     if (timestampMs < pastWindowStartMs || !latest.size) continue;
     const incomplete = latest.size < seen.size;
     const resumed = pastCurve[pastCurve.length - 1]?.incomplete && !incomplete;
+    let observedCapacity = 0;
     const append = (curve: CurvePoint[], remainingPercent: number) => {
       // Use a trailing hour, so two accounts reporting milliseconds apart cannot spike the rate.
       let start = changed ? curve.length : windowStart.get(curve) ?? 0;
@@ -414,7 +426,7 @@ export function buildProviderPoolForecast(
         ? gapBefore || Boolean(resumed)
         : !curve.length || curve[curve.length - 1]?.timestampMs !== pastCurve[pastCurve.length - 1]?.timestampMs;
       curve.push({
-        ...(pool ? { capacityPercent: latest.size * 100, addedCapacity, incomplete } : {}),
+        ...(pool ? { capacityPercent: observedCapacity, addedCapacity, incomplete } : {}),
         timestampMs, timeHours: (timestampMs - nowMs) / HOUR_MS, remainingPercent, gapBefore: disconnected,
         drainRatePerHour: prev && !gapBefore ? Math.max(0, prev.remainingPercent - remainingPercent) / elapsed : 0,
       });
@@ -422,7 +434,9 @@ export function buildProviderPoolForecast(
     let total = 0;
     for (const [id, point] of latest) {
       const remaining = clampPercent(point.remainingPercent);
-      total += remaining;
+      const capacity = capacities.get(id)!;
+      observedCapacity += capacity;
+      total += remaining * capacity / 100;
       append(pastTracesByAccount.get(id)!, remaining);
     }
     append(pastCurve, total);
@@ -430,16 +444,21 @@ export function buildProviderPoolForecast(
   const observedPointCount = pastCurve.length;
   const historySource: HistorySourceKind = observedPointCount ? 'observed' : 'unavailable';
 
-  // Discrete-event future simulation on summed pool scale (0 .. N * 100%).
+  // Simulate in pool points. Only individual account traces use native percentages.
   const simStates: SimAccountState[] = activeAccounts.map((acc) => {
+    const capacity = capacities.get(acc.id)!;
     const rem = clampPercent(acc.remaining7d);
+    const remaining = rem * capacity / 100;
+    const reserve = clampPercent(acc.reservePercent ?? 0) * capacity / 100;
+    const stopped = reserve > 0 && remaining <= reserve + EPS;
     return {
       account: acc,
-      remaining: rem,
-      nextResetHours: computeNextResetHours(acc, nowMs),
+      capacity,
+      reserve,
+      remaining,
+      nextResetHours: stopped ? null : computeNextResetHours(acc, nowMs),
       weight: Math.max(1, acc.weight || 1),
       priority: acc.priority || 0,
-      hasEmptied: rem <= EPS,
       trace: [
         {
           timeHours: 0,
@@ -460,9 +479,13 @@ export function buildProviderPoolForecast(
       )
     );
 
+  const healthyAccountCount = simStates.filter(s => s.remaining > s.reserve + EPS).length;
+  const exhaustedAccountCount = poolCount - healthyAccountCount;
   const currentPoolRemainingPercent = poolTotal();
-  const initialRates = allocateDrainRates(simStates, effectiveBurnRatePerHour, routingPolicy);
-  const totalInitialDrainOnPool = Array.from(initialRates.values()).reduce((sum, v) => sum + v, 0);
+  const reservedPercent = simStates.reduce((sum, s) => sum + Math.min(s.remaining, s.reserve), 0);
+  const usableRemainingPercent = currentPoolRemainingPercent - reservedPercent;
+  let rates = allocateDrainRates(simStates, effectiveBurnRatePerHour, routingPolicy);
+  const totalInitialDrainOnPool = Array.from(rates.values()).reduce((sum, v) => sum + v, 0);
 
   const futureCurve: CurvePoint[] = [
     {
@@ -473,42 +496,26 @@ export function buildProviderPoolForecast(
     },
   ];
   for (const s of simStates) {
-    s.trace[0]!.drainRatePerHour = initialRates.get(s.account.id) ?? 0;
+    s.trace[0]!.drainRatePerHour = (rates.get(s.account.id) ?? 0) * 100 / s.capacity;
   }
 
   let nextReset: NextResetSummary | null = null;
-  for (const s of simStates) {
-    if (s.nextResetHours !== null) {
-      const resetAtMs = nowMs + s.nextResetHours * HOUR_MS;
-      if (!nextReset || s.nextResetHours < nextReset.inHours) {
-        nextReset = {
-          accountId: s.account.id,
-          alias: s.account.alias,
-          maskedLabel: s.account.maskedLabel,
-          resetAtMs,
-          inHours: s.nextResetHours,
-        };
-      }
-    }
-  }
-
   const resetEvents: ResetJumpEvent[] = [];
   let firstEmptyAccount: AccountEmptyEvent | null = null;
   let poolEmptyAtHours: number | null =
-    currentPoolRemainingPercent <= EPS && effectiveBurnRatePerHour > EPS ? 0 : null;
+    poolCount > 0 && usableRemainingPercent <= EPS ? 0 : null;
 
   let t = 0;
   let steps = 0;
 
   while (t < horizonHours - EPS && steps < MAX_SIM_STEPS) {
     steps += 1;
-    const rates = allocateDrainRates(simStates, effectiveBurnRatePerHour, routingPolicy);
 
     let nextEmptyDt = Number.POSITIVE_INFINITY;
     for (const s of simStates) {
       const rate = rates.get(s.account.id) ?? 0;
-      if (rate > EPS && s.remaining > EPS) {
-        const dtEmpty = s.remaining / rate;
+      if (rate > EPS && s.remaining > s.reserve + EPS) {
+        const dtEmpty = (s.remaining - s.reserve) / rate;
         if (dtEmpty < nextEmptyDt) nextEmptyDt = dtEmpty;
       }
     }
@@ -533,29 +540,26 @@ export function buildProviderPoolForecast(
 
     for (const s of simStates) {
       const rate = rates.get(s.account.id) ?? 0;
-      if (rate > EPS && s.remaining > EPS) {
-        s.remaining = Math.max(0, s.remaining - rate * actualDt);
-        if (s.remaining <= EPS) {
-          s.remaining = 0;
-          if (!s.hasEmptied) {
-            s.hasEmptied = true;
-            if (!firstEmptyAccount) {
-              firstEmptyAccount = {
-                accountId: s.account.id,
-                alias: s.account.alias,
-                maskedLabel: s.account.maskedLabel,
-                emptyAtHours: nextT,
-                emptyAtMs: nowMs + nextT * HOUR_MS,
-              };
-            }
-          }
+      if (rate > EPS && s.remaining > s.reserve + EPS) {
+        s.remaining -= rate * actualDt;
+        if (s.remaining <= s.reserve + EPS) {
+          s.remaining = s.reserve;
+          // A relay stopped by the reserve guard needs manual reactivation.
+          if (s.reserve > 0) s.nextResetHours = null;
+          firstEmptyAccount ??= {
+            accountId: s.account.id,
+            alias: s.account.alias,
+            maskedLabel: s.account.maskedLabel,
+            emptyAtHours: nextT,
+            emptyAtMs: nowMs + nextT * HOUR_MS,
+          };
         }
       }
       s.trace.push({
         timeHours: nextT,
         timestampMs: nowMs + nextT * HOUR_MS,
-        remainingPercent: s.remaining,
-        drainRatePerHour: rate,
+        remainingPercent: s.remaining * 100 / s.capacity,
+        drainRatePerHour: rate * 100 / s.capacity,
       });
     }
 
@@ -567,50 +571,56 @@ export function buildProviderPoolForecast(
       drainRatePerHour: activePoolDrain,
     });
 
-    if (poolEmptyAtHours === null && preResetPool <= EPS && effectiveBurnRatePerHour > EPS) {
+    if (poolEmptyAtHours === null && preResetPool <= reservedPercent + EPS && poolCount > 0) {
       poolEmptyAtHours = nextT;
     }
 
     // Apply any resets scheduled at nextT.
     const resetting = simStates.filter(
-      (s) => s.nextResetHours !== null && Math.abs(s.nextResetHours - nextT) <= 1e-4
+      (s) => s.nextResetHours !== null && Math.abs(s.nextResetHours - nextT) <= EPS
     );
 
     if (resetting.length > 0) {
-      let runningBeforePool = preResetPool;
+      const first = resetting[0]!;
+      const accountRestoredPercent = (first.capacity - first.remaining) * 100 / first.capacity;
+      const timestampMs = nowMs + nextT * HOUR_MS;
       for (const s of resetting) {
-        const beforeAccount = s.remaining;
-        const restored = clampPercent(100 - beforeAccount);
-        s.remaining = 100;
-        s.hasEmptied = false;
+        s.remaining = s.capacity;
         s.nextResetHours = nextT + WEEK_HOURS;
-
-        const afterPool = poolTotal();
-        if (restored > 0.5) {
-          resetEvents.push({
-            timeHours: nextT,
-            timestampMs: nowMs + nextT * HOUR_MS,
-            accountId: s.account.id,
-            alias: s.account.alias,
-            maskedLabel: s.account.maskedLabel,
-            beforePoolPercent: runningBeforePool,
-            afterPoolPercent: afterPool,
-            poolDeltaPercent: afterPool - runningBeforePool,
-            accountRestoredPercent: restored,
-          });
-        }
-        runningBeforePool = afterPool;
-
-        s.trace.push({
+      }
+      const afterPool = poolTotal();
+      const restoredPercent = afterPool - preResetPool;
+      const identity = {
+        accountId: first.account.id,
+        alias: first.account.alias,
+        maskedLabel: first.account.maskedLabel,
+      };
+      nextReset ??= { ...identity, resetAtMs: timestampMs, inHours: nextT, restoredPercent };
+      if (restoredPercent > EPS) {
+        resetEvents.push({
+          ...identity,
           timeHours: nextT,
-          timestampMs: nowMs + nextT * HOUR_MS,
-          remainingPercent: 100,
-          drainRatePerHour: 0,
+          timestampMs,
+          beforePoolPercent: preResetPool,
+          afterPoolPercent: afterPool,
+          poolDeltaPercent: restoredPercent,
+          accountRestoredPercent,
         });
       }
+    }
 
-      const postRates = allocateDrainRates(simStates, effectiveBurnRatePerHour, routingPolicy);
-      const postPoolDrain = Array.from(postRates.values()).reduce((sum, r) => sum + r, 0);
+    // Show both sides of each rate change at the same instant.
+    rates = allocateDrainRates(simStates, effectiveBurnRatePerHour, routingPolicy);
+    for (const s of simStates) {
+      const prev = s.trace[s.trace.length - 1]!;
+      const remainingPercent = s.remaining * 100 / s.capacity;
+      const drainRatePerHour = (rates.get(s.account.id) ?? 0) * 100 / s.capacity;
+      if (prev.drainRatePerHour !== drainRatePerHour || prev.remainingPercent !== remainingPercent) {
+        s.trace.push({ ...prev, remainingPercent, drainRatePerHour });
+      }
+    }
+    const postPoolDrain = Array.from(rates.values()).reduce((sum, r) => sum + r, 0);
+    if (resetting.length > 0 || Math.abs(postPoolDrain - activePoolDrain) > EPS) {
       futureCurve.push({
         timeHours: nextT,
         timestampMs: nowMs + nextT * HOUR_MS,
@@ -646,6 +656,8 @@ export function buildProviderPoolForecast(
     historySource,
     observedPointCount,
     currentPoolRemainingPercent,
+    usableRemainingPercent,
+    reservedPercent,
     baseBurnRatePerHour,
     effectiveBurnRatePerHour,
     poolEmptyAtHours,

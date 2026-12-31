@@ -328,7 +328,9 @@ describe('Codex quota freshness', () => {
     expect(isCodexQuotaUnknown({ ...relay, resetsAtMs: nowMs })).toBe(true);
   });
 
-  it.each([false, true])('forecasts both accounts after OAuth headers roll off (5h snapshot: %s)', async (hasFiveHour) => {
+  it.each([
+    [false, false], [true, false], [true, true],
+  ])('handles missing OAuth headers (5h snapshot: %s, kid disabled: %s)', async (hasFiveHour, stopped) => {
     const config = useConfigStore.getState().config;
     onTestFinished(() => {
       vi.restoreAllMocks();
@@ -337,7 +339,7 @@ describe('Codex quota freshness', () => {
     });
     vi.spyOn(Date, 'now').mockReturnValue(nowMs);
     useConfigStore.setState({ config: {
-      codexApiKeys: [{ apiKey: 'test-kid', baseUrl: 'http://localhost:8316' }],
+      codexApiKeys: [{ apiKey: 'test-kid', baseUrl: 'http://localhost:8316', excludedModels: stopped ? ['*'] : [] }],
       claudeApiKeys: [],
     } });
     vi.spyOn(authFilesApi, 'list').mockResolvedValue({
@@ -377,6 +379,14 @@ describe('Codex quota freshness', () => {
     const forecast = buildProviderPoolForecast({
       provider: 'codex', accounts, nowMs, burnWindowHours: 24, routingPolicy: 'soonest-reset-first',
     });
+    expect(accounts[1]!.disabled).toBe(stopped);
+    if (stopped) {
+      expect(accounts[1]!.remaining7d).toBe(33);
+      expect(forecast.poolCapacityPercent).toBe(100);
+      expect(forecast.currentPoolRemainingPercent).toBe(0);
+      expect(forecast.accountTraces[1].futureCurve).toEqual([]);
+      return;
+    }
     expect(forecast.activeAccountCount).toBe(2);
     expect(forecast.poolCapacityPercent).toBe(200);
     expect(forecast.currentPoolRemainingPercent).toBe(33);
@@ -384,11 +394,12 @@ describe('Codex quota freshness', () => {
     expect(accounts[0]!.burnRatesByWindow?.[24]).toBeCloseTo(5.17);
     expect(accounts[1]!.burnRatesByWindow?.[24]).toBeCloseTo(3.50);
     expect(forecast.effectiveBurnRatePerHour).toBeCloseTo(8.67);
-    expect(forecast.poolEmptyAtHours).toBeCloseTo(3.8, 1);
+    expect(accounts[1]!.reservePercent).toBe(1);
+    expect(forecast.usableRemainingPercent).toBe(32);
+    expect(forecast.poolEmptyAtHours).toBeCloseTo(3.69, 2);
     expect(forecast.nextReset).toMatchObject({ accountId: accounts[0]!.id, resetAtMs: reset });
     expect(forecast.resetEvents).toMatchObject([
       { accountId: accounts[0]!.id, timestampMs: reset, poolDeltaPercent: 100 },
-      { accountId: accounts[1]!.id, timestampMs: reset + 14 * minute, poolDeltaPercent: 100 },
     ]);
   });
 });
@@ -467,12 +478,12 @@ it('interpolates across sparse observations straddling the burn window', () => {
   ];
   const start = BASE_NOW_MS - 12 * HOUR_MS;
   // At the 3h cutoff the interpolated balance is 70%, followed by a 24 point drop.
-  expect(computeWindowedBurnRate(samples, [], 46, 54, start, BASE_NOW_MS, 3)).toBe(8);
+  expect(computeWindowedBurnRate(samples, 46, 54, start, BASE_NOW_MS, 3)).toBe(8);
 });
 
 it('uses the full observed span when the last sample predates the burn window', () => {
   const samples = [{ timestampMs: BASE_NOW_MS - 5 * HOUR_MS, remainingPercent: 90 }];
-  expect(computeWindowedBurnRate(samples, [], 60, 40, BASE_NOW_MS - 12 * HOUR_MS, BASE_NOW_MS, 3)).toBe(6);
+  expect(computeWindowedBurnRate(samples, 60, 40, BASE_NOW_MS - 12 * HOUR_MS, BASE_NOW_MS, 3)).toBe(6);
 });
 
 it('uses the current cycle net drop across late replies at reset', () => {
@@ -481,12 +492,12 @@ it('uses the current cycle net drop across late replies at reset', () => {
     timestampMs: index === 6 ? BASE_NOW_MS : start + (index - 1) * 1000,
     remainingPercent,
   }));
-  expect(computeWindowedBurnRate(samples, [], 77, 23, start, BASE_NOW_MS, 24)).toBeCloseTo(4.6);
+  expect(computeWindowedBurnRate(samples, 77, 23, start, BASE_NOW_MS, 24)).toBeCloseTo(4.6);
   expect(computeWindowedBurnRate([
     { timestampMs: BASE_NOW_MS - HOUR_MS, remainingPercent: 79 },
     { timestampMs: BASE_NOW_MS - 5000, remainingPercent: 75 },
     { timestampMs: BASE_NOW_MS, remainingPercent: 77 },
-  ], [], 77, 23, start, BASE_NOW_MS, 1)).toBe(2);
+  ], 77, 23, start, BASE_NOW_MS, 1)).toBe(2);
 });
 
 it('excludes an unobserved relay from both capacity and depletion', () => {
@@ -579,4 +590,120 @@ it('draws one pool history through sparse reports and joins the projection at no
   expect(history).toContain('V29.05'); // 199% after the reset
   expect(history).toMatch(/L492.00,112.00$/);
   expect(projection).toMatch(/^M492.00,112.00/);
+});
+
+describe('capacity and usable quota', () => {
+  const forecast = (accounts: ForecastAccount[]) =>
+    buildProviderPoolForecast({
+      provider: 'codex', accounts, nowMs: BASE_NOW_MS, routingPolicy: 'soonest-reset-first',
+    });
+
+  it('replays 421/450 in pool points while tracing Pro Max in its own percentages', () => {
+    const [a, b] = makeCodexAccounts();
+    const pool = forecast([
+      { ...a, weight: 20, planType: 'pro', remaining7d: 96, burnRatePerHour: 0.2, historyPoints: [
+        { timestampMs: BASE_NOW_MS - HOUR_MS, remainingPercent: 96 },
+        { timestampMs: BASE_NOW_MS, remainingPercent: 96 },
+      ] },
+      { ...b, remaining7d: 100, burnRatePerHour: 0, historyPoints: [
+        { timestampMs: BASE_NOW_MS - HOUR_MS, remainingPercent: 100 },
+        { timestampMs: BASE_NOW_MS, remainingPercent: 100 },
+      ] },
+      { ...a, id: 'max', planType: 'Pro Max', priority: 5, remaining7d: 90,
+        resetsAtMs: BASE_NOW_MS + 10 * HOUR_MS, burnRatePerHour: 1,
+        historyPoints: [{ timestampMs: BASE_NOW_MS, remainingPercent: 90 }] },
+    ]);
+    expect(pool.poolCapacityPercent).toBe(450);
+    expect(pool.currentPoolRemainingPercent).toBe(421);
+    expect(pool.baseBurnRatePerHour).toBeCloseTo(2.7);
+    expect(pool.pastCurve[1]).toMatchObject({ remainingPercent: 421, capacityPercent: 450, addedCapacity: 250 });
+    expect(pool.nextReset?.restoredPercent).toBeCloseTo(52);
+    expect(pool.resetEvents[0]).toMatchObject({ beforePoolPercent: 394, afterPoolPercent: 446 });
+    const max = pool.accountTraces[2];
+    expect(max.pastCurve[0].remainingPercent).toBe(90);
+    expect(max.futureCurve[0].drainRatePerHour).toBeCloseTo(1.08);
+    expect(max.futureCurve[1].remainingPercent).toBeCloseTo(79.2);
+    expect(max.futureCurve[2].remainingPercent).toBe(100);
+  });
+
+  it('merges simultaneous resets, including a full account, into a single +22 jump', () => {
+    const [a] = makeCodexAccounts();
+    const pool = forecast([78, 100, 95, 100, 100, 100, 100].map((remaining7d, i) => ({
+      ...a, id: String(i), remaining7d, burnRatePerHour: 0,
+      resetsAtMs: BASE_NOW_MS + (i < 2 ? 16 * 60_000 : 100 * HOUR_MS),
+    })));
+    expect(pool.nextReset?.restoredPercent).toBe(22);
+    expect(pool.resetEvents.filter(event => event.timeHours < 1)).toMatchObject([
+      { beforePoolPercent: 673, afterPoolPercent: 695, poolDeltaPercent: 22 },
+    ]);
+    expect(forecast([{ ...a, remaining7d: 100, burnRatePerHour: 0 }]).nextReset?.restoredPercent).toBe(0);
+  });
+
+  it('stops kid at 1%, stays flat and resumes only on the primary reset', () => {
+    const [a, kid] = makeCodexAccounts();
+    const pool = forecast([
+      { ...a, priority: 10, remaining7d: 4, resetsAtMs: BASE_NOW_MS + 10 * HOUR_MS },
+      { ...kid, reservePercent: 1, remaining7d: 3, resetsAtMs: BASE_NOW_MS + 5 * HOUR_MS },
+    ]);
+    expect(pool.currentPoolRemainingPercent).toBe(7);
+    expect(pool.usableRemainingPercent).toBe(6);
+    expect(pool.reservedPercent).toBe(1);
+    expect(pool.firstEmptyAccount).toMatchObject({ accountId: a.id, emptyAtHours: 2 });
+    expect(pool.poolEmptyAtHours).toBe(3);
+    expect(pool.nextReset).toMatchObject({ accountId: a.id, inHours: 10, restoredPercent: 100 });
+    expect(pool.resetEvents.every(event => event.accountId === a.id)).toBe(true);
+    expect(pool.futureCurve.filter(p => p.timeHours >= 3 && p.timeHours <= 10)
+      .map(p => [p.timeHours, p.remainingPercent, p.drainRatePerHour])).toEqual([
+      [3, 1, 2], [3, 1, 0], [10, 1, 0], [10, 101, 2],
+    ]);
+    const relay = pool.accountTraces[1].futureCurve;
+    expect(relay.filter(p => p.timeHours === 2).map(p => p.drainRatePerHour)).toEqual([0, 2]);
+    expect(relay.filter(p => p.timeHours >= 3).every(p => p.remainingPercent === 1)).toBe(true);
+    expect(pool.accountTraces[0].futureCurve.filter(p => p.timeHours === 10)
+      .map(p => p.drainRatePerHour)).toEqual([0, 2]);
+    const stopped = forecast([{ ...kid, reservePercent: 1, remaining7d: 0.5 }]);
+    expect(stopped.nextReset).toBeNull();
+    expect(stopped.reservedPercent).toBe(0.5);
+    expect(stopped.poolEmptyAtHours).toBe(0);
+  });
+});
+
+it.each([1, 3, 6] as const)('counts both sides of a reset once over %ih', hours => {
+  const start = BASE_NOW_MS - HOUR_MS / 2;
+  const next = start + 168 * HOUR_MS;
+  const samples = [
+    { timestampMs: start + 5_000, remainingPercent: 98, resetMs: next },
+    { timestampMs: start - 1_000, remainingPercent: 6, resetMs: start },
+    { timestampMs: BASE_NOW_MS - hours * HOUR_MS, remainingPercent: 18, resetMs: start },
+    { timestampMs: start + 6_000, remainingPercent: 6, resetMs: start },
+    { timestampMs: start + 7_000, remainingPercent: 97, resetMs: next },
+  ];
+  expect(computeWindowedBurnRate(samples, 94, 6, start, BASE_NOW_MS, hours)).toBeCloseTo(18 / hours);
+});
+
+it('does not manufacture a recent burn rate from an older cycle average', () => {
+  expect(computeWindowedBurnRate([], 50, 50, BASE_NOW_MS - 48 * HOUR_MS, BASE_NOW_MS, 3)).toBe(0);
+});
+
+it('replays multiple early weekly resets without treating late replies or clock drift as resets', () => {
+  const now = Date.UTC(2026, 11, 27, 8, 23);
+  const first = now - 2 * HOUR_MS;
+  const second = now - HOUR_MS;
+  const oldEnd = Date.UTC(2027, 0, 2, 13, 48);
+  const firstEnd = first + 168 * HOUR_MS;
+  const secondEnd = second + 168 * HOUR_MS;
+  const samples = [
+    { timestampMs: now - 3 * HOUR_MS, remainingPercent: 27, resetMs: oldEnd },
+    { timestampMs: first - 1_000, remainingPercent: 7, resetMs: oldEnd },
+    { timestampMs: first, remainingPercent: 99, resetMs: firstEnd },
+    { timestampMs: first + 500, remainingPercent: 6, resetMs: oldEnd },
+    { timestampMs: first + 60_000, remainingPercent: 97, resetMs: firstEnd + 30_000 },
+    { timestampMs: second - 1_000, remainingPercent: 94, resetMs: firstEnd },
+    { timestampMs: second, remainingPercent: 100, resetMs: secondEnd },
+    { timestampMs: second + 30_000, remainingPercent: 7, resetMs: secondEnd },
+    { timestampMs: second + 90_000, remainingPercent: 99, resetMs: secondEnd },
+  ];
+  // Net usage is 20 + 6 + 4 points even when the first deadline was days away.
+  expect(computeWindowedBurnRate(samples, 96, 4, second, now, 3)).toBeCloseTo(10);
+  expect(computeWindowedBurnRate(samples, 96, 4, null, now, 3)).toBeCloseTo(10);
 });

@@ -29,6 +29,7 @@ import { fetchClaudeQuota, fetchCodexQuotaSummary } from '@/utils/quota/provider
 import {
   clampPercent,
   maskAccountLabel,
+  planCapacityPercent,
   normalizeProviderKey,
   type BurnWindowHours,
   type ForecastAccount,
@@ -42,9 +43,10 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 const RELAY_FRESH_MS = 15 * 60_000;
+const RESET_SKEW_MS = 60_000;
 const RESET_REBOUND_MS = 30 * 60_000;
 const CACHE_FRESH_MS = 60_000;
-const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v7';
+const SESSION_CACHE_KEY = 'cpamp:quota-forecast-cache:v8';
 
 interface QuotaForecastCacheEntry {
   cacheKey: string;
@@ -603,7 +605,7 @@ export function cleanWeeklyHistory(points: ObservedQuotaPoint[]): ObservedQuotaP
   let latestReset = 0;
   for (const point of points.slice().sort((a, b) => a.timestampMs - b.timestampMs)) {
     // Reset epochs in response headers can drift by a few seconds.
-    if (point.resetMs && point.resetMs + 60_000 < latestReset) continue;
+    if (point.resetMs && point.resetMs + RESET_SKEW_MS < latestReset) continue;
     latestReset = Math.max(latestReset, point.resetMs ?? 0);
     if (series[series.length - 1]?.timestampMs === point.timestampMs) series.pop();
     series.push(point);
@@ -615,16 +617,29 @@ export function cleanWeeklyHistory(points: ObservedQuotaPoint[]): ObservedQuotaP
     for (let j = i + 1; j < series.length; j++) {
       const next = series[j]!;
       if (next.timestampMs - point.timestampMs > RESET_REBOUND_MS) break;
-      if (next.resetMs && Math.abs(next.resetMs - point.resetMs) < 60_000 &&
+      if (next.resetMs && Math.abs(next.resetMs - point.resetMs) <= RESET_SKEW_MS &&
           next.remainingPercent > point.remainingPercent) return false;
     }
     return true;
   });
 }
 
+// Interpolate only between readings in the same weekly cycle.
+const balanceAtCutoff = (points: ObservedQuotaPoint[], cutoffMs: number) => {
+  const index = points.findIndex(p => p.timestampMs >= cutoffMs);
+  if (index < 0) return null;
+  const first = points[index]!;
+  if (index === 0 || first.timestampMs === cutoffMs) return first;
+  const before = points[index - 1]!;
+  const fraction = (cutoffMs - before.timestampMs) / (first.timestampMs - before.timestampMs);
+  return {
+    timestampMs: cutoffMs,
+    remainingPercent: before.remainingPercent + fraction * (first.remainingPercent - before.remainingPercent),
+  };
+};
+
 export const computeWindowedBurnRate = (
   historyPoints: ObservedQuotaPoint[],
-  timelinePoints: MonitoringAnalyticsCredentialTimelinePoint[],
   remaining7d: number,
   used7d: number,
   cycleStartMs: number | null,
@@ -632,65 +647,48 @@ export const computeWindowedBurnRate = (
   windowHours: BurnWindowHours
 ): number => {
   const cutoffMs = nowMs - windowHours * HOUR_MS;
-  // Net movement within one cycle ignores out-of-order replies around a reset.
-  if (cycleStartMs !== null && cycleStartMs >= cutoffMs && cycleStartMs < nowMs) {
-    return used7d / Math.max(1, (nowMs - cycleStartMs) / HOUR_MS);
-  }
-  const points = historyPoints.filter(p =>
-    p.timestampMs <= nowMs && p.timestampMs >= (cycleStartMs ?? 0) &&
-    (!p.resetMs || p.resetMs > nowMs)
-  ).sort((a, b) => a.timestampMs - b.timestampMs);
-  const anchors = points.filter(p => p.timestampMs <= cutoffMs);
-  const before = anchors[anchors.length - 1];
-  const first = points.find(p => p.timestampMs >= cutoffMs);
-  if (before) {
-    if (!first) {
-      return Math.max(0, before.remainingPercent - remaining7d) /
-        Math.max(windowHours, (nowMs - before.timestampMs) / HOUR_MS);
+  const points = cleanWeeklyHistory(historyPoints.filter(p =>
+    p.timestampMs <= nowMs && (!p.resetMs || p.timestampMs < p.resetMs)
+  ));
+  const lastReset = points[points.length - 1]?.resetMs;
+  const start = cycleStartMs ?? (lastReset && lastReset > nowMs ? lastReset - WEEK_MS : null);
+
+  if (start !== null && start >= cutoffMs && start <= nowMs) {
+    // An early reset changes the advertised deadline even when the previous
+    // deadline is days away. Never connect balances across that change.
+    const cycles: { resetMs?: number; samples: ObservedQuotaPoint[] }[] = [];
+    for (const point of points) {
+      if (point.timestampMs >= start) break;
+      if (point.resetMs && Math.abs(point.resetMs - WEEK_MS - start) <= RESET_SKEW_MS) continue;
+      const last = cycles[cycles.length - 1];
+      if (!last || (point.resetMs && last.resetMs && point.resetMs > last.resetMs + RESET_SKEW_MS)) {
+        cycles.push({ resetMs: point.resetMs, samples: [point] });
+      } else {
+        last.resetMs ??= point.resetMs;
+        last.samples.push(point);
+      }
     }
-    const atCutoff = first.timestampMs === before.timestampMs
-      ? before.remainingPercent
-      : before.remainingPercent +
-        ((cutoffMs - before.timestampMs) / (first.timestampMs - before.timestampMs)) *
-        (first.remainingPercent - before.remainingPercent);
-    return Math.max(0, atCutoff - remaining7d) / windowHours;
-  }
-  if (first && first.timestampMs < nowMs) {
-    return Math.max(0, first.remainingPercent - remaining7d) /
-      Math.max(1, (nowMs - first.timestampMs) / HOUR_MS);
-  }
 
-  // Already exhausted account with no active depletion in the window is not currently burning.
-  if (remaining7d <= 0) {
-    return 0;
-  }
-
-  // Fallback when fewer than 2 observed points exist in the window: cycle-average burn scaled by recent token activity.
-  const cycleElapsedHours =
-    cycleStartMs && cycleStartMs < nowMs
-      ? Math.max(1, (nowMs - cycleStartMs) / HOUR_MS)
-      : Math.max(1, 24);
-  const cycleAvgRate = used7d > 0 ? used7d / cycleElapsedHours : 0;
-
-  if (timelinePoints.length > 0 && cycleAvgRate > 0) {
-    const recentTokens = timelinePoints
-      .filter((pt) => pt.bucket_ms >= cutoffMs && pt.bucket_ms <= nowMs)
-      .reduce((sum, pt) => sum + (pt.tokens || pt.total_tokens || 0), 0);
-    const recentRateTokensPerHr = recentTokens / windowHours;
-
-    const total24hCutoff = nowMs - DAY_MS;
-    const last24hTokens = timelinePoints
-      .filter((pt) => pt.bucket_ms >= total24hCutoff && pt.bucket_ms <= nowMs)
-      .reduce((sum, pt) => sum + (pt.tokens || pt.total_tokens || 0), 0);
-    const avg24hTokensPerHr = last24hTokens / 24;
-
-    if (avg24hTokensPerHr > 0 && recentRateTokensPerHr >= 0) {
-      const ratio = Math.max(0.15, Math.min(4.0, recentRateTokensPerHr / avg24hTokensPerHr));
-      return cycleAvgRate * ratio;
+    let spent = used7d;
+    let from = start;
+    for (const { resetMs, samples } of cycles) {
+      const last = samples[samples.length - 1]!;
+      if (last.timestampMs < cutoffMs) continue;
+      const began = resetMs ? resetMs - WEEK_MS : null;
+      const anchor = began !== null && began >= cutoffMs && began <= samples[0]!.timestampMs
+        ? { timestampMs: began, remainingPercent: 100 }
+        : balanceAtCutoff(samples, cutoffMs)!;
+      spent += Math.max(0, anchor.remainingPercent - last.remainingPercent);
+      from = Math.min(from, anchor.timestampMs);
     }
+    return spent / Math.max(1, (nowMs - from) / HOUR_MS);
   }
 
-  return cycleAvgRate;
+  const current = points.filter(p => p.timestampMs >= (start ?? 0) && (!p.resetMs || p.resetMs > nowMs));
+  current.push({ timestampMs: nowMs, remainingPercent: remaining7d });
+  const anchor = balanceAtCutoff(current, cutoffMs)!;
+  const elapsedHours = (nowMs - anchor.timestampMs) / HOUR_MS;
+  return Math.max(0, anchor.remainingPercent - remaining7d) / Math.max(1, elapsedHours);
 };
 
 const downsampleObservedHistory = (points: ObservedQuotaPoint[]): ObservedQuotaPoint[] => {
@@ -1041,7 +1039,7 @@ const buildSeedFromProviderKey = (
     websockets: 'websockets' in cfg && cfg.websockets === true,
     priority: cfg.priority ?? 0,
     weight: cfg.weight ?? 1,
-    disabled: false,
+    disabled: isKidRelay && provider === 'codex' && cfg.excludedModels?.includes('*') === true,
     authIndex,
     priorityTarget: { kind: 'provider-key', provider, original: cfg },
     matchTokens: tokens,
@@ -1477,6 +1475,7 @@ export async function loadLiveQuotaDataset(params: {
         if (seed.provider !== 'codex') rawHistoryPoints.push({
           timestampMs: snap.timestamp_ms,
           remainingPercent: parsed.remaining7d,
+          resetMs: parsed.resetsAtMs ?? undefined,
         });
         latestHeaderInfo = { ...parsed, observedAtMs: snap.timestamp_ms };
       }
@@ -1548,6 +1547,7 @@ export async function loadLiveQuotaDataset(params: {
       rawHistoryPoints.push({
         timestampMs: liveQuota.observedAtMs,
         remainingPercent: remaining7d,
+        resetMs: resetsAtMs ?? undefined,
       });
     }
 
@@ -1575,10 +1575,10 @@ export async function loadLiveQuotaDataset(params: {
       ])
     );
 
-    const burn1h = computeWindowedBurnRate(historyPoints, matchedTimeline, remaining7d, used7d, cycleStartMs, nowMs, 1);
-    const burn3h = computeWindowedBurnRate(historyPoints, matchedTimeline, remaining7d, used7d, cycleStartMs, nowMs, 3);
-    const burn6h = computeWindowedBurnRate(historyPoints, matchedTimeline, remaining7d, used7d, cycleStartMs, nowMs, 6);
-    const burn24h = computeWindowedBurnRate(historyPoints, matchedTimeline, remaining7d, used7d, cycleStartMs, nowMs, 24);
+    const burn1h = computeWindowedBurnRate(historyPoints, remaining7d, used7d, cycleStartMs, nowMs, 1);
+    const burn3h = computeWindowedBurnRate(historyPoints, remaining7d, used7d, cycleStartMs, nowMs, 3);
+    const burn6h = computeWindowedBurnRate(historyPoints, remaining7d, used7d, cycleStartMs, nowMs, 6);
+    const burn24h = computeWindowedBurnRate(historyPoints, remaining7d, used7d, cycleStartMs, nowMs, 24);
 
     return {
       id: seed.id,
@@ -1594,12 +1594,14 @@ export async function loadLiveQuotaDataset(params: {
       disabled: seed.disabled,
       ...(seed.priorityTarget ? { priorityTarget: seed.priorityTarget } : {}),
       quotaUnknown,
+      capacityPercent: planCapacityPercent(seed.provider, planType),
+      reservePercent: seed.kidRelay ? 1 : 0,
       remaining7d: quotaUnknown ? 0 : remaining7d,
       used7d,
       remaining5h,
       resetsAtMs: quotaUnknown ? null : resetsAtMs,
       cycleStartMs,
-      burnRatePerHour: burn24h,
+      burnRatePerHour: burn3h,
       burnRatesByWindow: { 1: burn1h, 3: burn3h, 6: burn6h, 24: burn24h },
       totalCalls: matchedTimeline.reduce((n, point) => n + point.success, 0),
       totalTokens: 0,
