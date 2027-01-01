@@ -769,14 +769,10 @@
   color: var(--app-text-primary);
 }
 
-.metaChip {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--app-text-regular);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-surface-strong);
-  border: 1px solid var(--app-border);
+.accountCount {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--app-text-muted);
 }
 
 .poolBalance {

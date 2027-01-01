@@ -1442,19 +1442,8 @@ export function QuotaForecastPage() {
                         style={{ background: pool.color }}
                       />
                       <span>{pool.label}</span>
-                      <span className={`${styles.metaChip} ${styles.tabular}`}>
-                        {pool.healthyAccountCount}/{pool.accounts.length}{' '}
-                        {t('quota_forecast.healthy_accounts', { defaultValue: 'available' })}
-                      </span>
-                      <span className={`${styles.metaChip} ${styles.tabular}`}>
-                        {pool.historySource === 'observed'
-                          ? t('quota_forecast.history_observed', {
-                              defaultValue: 'Snapshot totals ({{count}} pts)',
-                              count: pool.observedPointCount,
-                            })
-                          : t('quota_forecast.history_estimated', {
-                              defaultValue: 'No complete snapshots',
-                            })}
+                      <span className={styles.accountCount}>
+                        {t('quota_forecast.account_count', { count: pool.accounts.length })}
                       </span>
                     </div>
                     <div className={`${styles.poolBalance} ${styles.tabular}`}>
@@ -1462,14 +1451,6 @@ export function QuotaForecastPage() {
                       <span>/ {pool.poolCapacityPercent}%</span>
                       {pool.accounts.some((a) => a.capacityPercent === 250 && !a.disabled && !a.quotaUnknown) && <span>Pro Max ×2.5</span>}
                     </div>
-                    {pool.reservedPercent > 0 && (
-                      <span className={styles.statLabel}>
-                        {t('quota_forecast.protected_pool', {
-                          usable: Math.round(pool.usableRemainingPercent),
-                          reserve: pool.reservedPercent,
-                        })}
-                      </span>
-                    )}
                   </div>
                   <div className={`${styles.poolStats} ${styles.tabular}`}>
                     <div className={styles.statItem}>
