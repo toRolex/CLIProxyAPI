@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/security"
 	adminauthsvc "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/service/adminauth"
 	monitoringsvc "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/service/monitoring"
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/service/quotasnapshot"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
 )
@@ -1149,5 +1151,68 @@ func TestHandleMonitoringAnalyticsAndClientsSanitizeUserAgentOutputs(t *testing.
 	}
 	if other := byCat["other"]; other.Calls != 15 || len(other.RawPrefixes) != 1 || other.RawPrefixes[0] != "RealClient/2.0" {
 		t.Fatalf("other row = %+v, want 15 calls and [RealClient/2.0]", other)
+	}
+}
+
+func TestWeeklyHistoryPreservesChangesBeyondFirstPage(t *testing.T) {
+	t.Chdir(t.TempDir())
+	st := newHandlerTestStore(t)
+	ctx := context.Background()
+	key := "test-history"
+	cred, err := security.NewAdminCredential(key, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.SaveAdminCredential(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{App: &app.Context{Store: st, AdminAuthService: adminauthsvc.New(config.Config{}, st)}}
+	read := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/v0/management/monitoring/weekly-history", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.Handle(rec, req)
+		return rec
+	}
+	if read("").Code != http.StatusUnauthorized {
+		t.Fatal("history exposed without admin key")
+	}
+	start := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	minutes := 10080.0
+	var events []usage.Event
+	for i := 0; i < 30; i++ {
+		used := float64(i)
+		ts := start.Add(time.Duration(i) * time.Minute)
+		events = append(events, usage.Event{
+			EventHash: fmt.Sprintf("%064x", i+1), RequestID: fmt.Sprintf("req-%d", i),
+			TimestampMS: ts.UnixMilli(), Timestamp: ts.Format(time.RFC3339Nano),
+			Model: "gpt-5.6-sol", Provider: "codex", AuthIndex: "test-index",
+			AuthFileSnapshot: "test.json", AuthProviderSnapshot: "codex",
+			ResponseMetadata: &usage.ResponseHeaderMetadata{Quota: &usage.HeaderQuotaMetadata{
+				Primary: &usage.HeaderQuotaWindow{
+					UsedPercent: &used, WindowMinutes: &minutes, ResetAtMS: start.Add(48 * time.Hour).UnixMilli(),
+				},
+			}},
+		})
+	}
+	if _, err = st.InsertEvents(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	if err = quotasnapshot.New(st).WriteUsageEvents(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	catchUpHandlerRollups(t, ctx, st)
+	rec := read(key)
+	var series []store.WeeklySeries
+	if err = json.Unmarshal(rec.Body.Bytes(), &series); err != nil || len(series) != 1 || len(series[0].Points) != 30 || series[0].Points[0].Remaining != 100 || series[0].Points[29].Remaining != 71 {
+		t.Fatalf("history %d %s", rec.Code, rec.Body.String())
+	}
+	raw := fmt.Sprintf(`[{"timestamp_ms":%d,"remaining_percent":93,"reset_ms":%d,"private":"never-forward"}]`, start.UnixMilli(), start.Add(7*24*time.Hour).UnixMilli())
+	if err := os.WriteFile("kid-weekly.json", []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec = read(key)
+	if err := json.Unmarshal(rec.Body.Bytes(), &series); err != nil || len(series) != 2 || series[1].AuthIndex != "relay:kid" || len(series[1].Points) != 1 || series[1].Points[0].Remaining != 93 || strings.Contains(rec.Body.String(), "never-forward") {
+		t.Fatalf("invalid relay series: %s", rec.Body.String())
 	}
 }
