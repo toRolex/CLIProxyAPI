@@ -10,6 +10,7 @@ $include-wrapped: true !default;
 @use './themes.scss' with ($include-wrapped: $include-wrapped);
 @use './components.scss';
 @use './layout.scss';
+@use './oled-dark.scss';
 
 body {
   background-color: var(--app-bg);

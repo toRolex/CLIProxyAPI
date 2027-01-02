@@ -1,0 +1,85 @@
+// OLED true-black dark theme overrides (isolated from upstream themes.scss to avoid rebase conflicts)
+[data-theme='dark'] {
+  --app-bg: #000000;
+  --app-bg-gradient: none;
+  --app-bg-ambient-image: none;
+  --app-surface: #0e0e0e;
+  --app-surface-strong: #141414;
+  --app-surface-muted: #141414;
+  --app-border: rgba(255, 255, 255, 0.055);
+  --app-border-strong: rgba(255, 255, 255, 0.11);
+  --app-shadow: none;
+  --app-shadow-soft: none;
+  --app-text-primary: #efefef;
+  --app-text-regular: #9c9c9c;
+  --app-text-muted: #767676;
+  --app-accent-soft: rgba(136, 171, 244, 0.14);
+  --surface-subtle: #141414;
+  --surface-subtle-hover: #1c1c1c;
+  --surface-subtle-strong: #1f1f1f;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-subtle-dashed: rgba(255, 255, 255, 0.1);
+
+  --sidebar-bg-color: #000000;
+  --sidebar-logo-bg-color: transparent;
+  --sidebar-hover-bg-color: rgba(255, 255, 255, 0.05);
+  --sidebar-text-color: #9c9c9c;
+  --sidebar-active-text-color: #efefef;
+  --sidebar-shadow: none;
+
+  --card-bg: #0e0e0e;
+  --glass-bg: #0e0e0e;
+  --glass-bg-secondary: #141414;
+  --glass-border: rgba(255, 255, 255, 0.05);
+  --glass-shadow: none;
+  --glass-backdrop-filter: none;
+  --glass-filter: none;
+  --app-input-bg: var(--app-surface-strong);
+  --app-input-bg-focus: #1a1a1a;
+  --app-input-border: var(--app-border-strong);
+
+  --bg-secondary: var(--app-bg);
+  --bg-primary: var(--app-surface);
+  --bg-tertiary: var(--app-surface-muted);
+  --bg-hover: var(--app-accent-soft);
+  --bg-quinary: #0a0a0a;
+  --floating-surface: var(--app-surface);
+  --floating-border: var(--app-border);
+
+  --text-primary: var(--app-text-primary);
+  --text-secondary: var(--app-text-regular);
+  --text-tertiary: var(--app-text-muted);
+  --text-quaternary: #5a5a5a;
+  --text-muted: var(--app-text-muted);
+
+  --border-color: var(--app-border);
+  --border-secondary: rgba(255, 255, 255, 0.05);
+  --border-primary: var(--app-border-strong);
+  --border-hover: rgba(136, 171, 244, 0.34);
+
+  --primary-contrast: #090909;
+  --primary-solid: #ededed;
+  --primary-solid-hover: #ffffff;
+  --primary-solid-active: #d9d9d9;
+  --primary-ring: rgba(136, 171, 244, 0.28);
+  --shadow: none;
+  --shadow-lg: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-theme='dark'] {
+    --sidebar-bg-color: #000000;
+    --sidebar-logo-bg-color: transparent;
+    --app-surface: #0e0e0e;
+    --app-surface-muted: #141414;
+    --card-bg: #0e0e0e;
+  }
+}
+
+[data-theme='dark'][data-visual-effects='reduced'] {
+  --sidebar-bg-color: #000000;
+  --sidebar-logo-bg-color: transparent;
+  --app-surface: #0e0e0e;
+  --app-surface-muted: #141414;
+  --card-bg: #0e0e0e;
+}

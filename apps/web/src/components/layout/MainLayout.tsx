@@ -38,6 +38,7 @@ import {
   IconSidebarPinned,
   IconSidebarPlugins,
   IconSidebarProviders,
+  IconSidebarQuotaForecast,
   IconSidebarResources,
   IconSidebarSystem,
   IconSidebarUsage,
@@ -64,6 +65,7 @@ import {
 import { isOwnedPluginImageSource, resolveOwnedPluginImageURL } from '@/utils/pluginAssets';
 import { triggerHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
+import { clearQuotaForecastCache } from '@/features/quotaForecast/quotaDataLoader';
 import { useSwrActivity } from '@/hooks/useSwrQuery';
 import { apiClient } from '@/services/api/client';
 import {
@@ -144,6 +146,7 @@ const writeSidebarCollapsedPreference = (collapsed: boolean): void => {
 
 const sidebarIcons: NavSidebarIconSet = {
   dashboard: <IconSidebarDashboard size={SIDEBAR_ICON_SIZE} />,
+  quotaForecast: <IconSidebarQuotaForecast size={SIDEBAR_ICON_SIZE} />,
   resources: <IconSidebarResources size={SIDEBAR_ICON_SIZE} />,
   clients: <IconSidebarClients size={SIDEBAR_ICON_SIZE} />,
   observe: <IconSidebarObserve size={SIDEBAR_ICON_SIZE} />,
@@ -703,6 +706,12 @@ function MainLayoutContent({
   );
 
   useEffect(() => cancelPendingHoverPrefetch, [cancelPendingHoverPrefetch]);
+
+  useEffect(() => {
+    if (connectionStatus !== 'connected') {
+      clearQuotaForecastCache();
+    }
+  }, [connectionStatus]);
 
   useEffect(() => {
     if (connectionStatus !== 'connected' || featureAvailability.checking) {

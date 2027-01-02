@@ -9,6 +9,7 @@ import {
 } from 'react-router-dom';
 import { AccountsPage } from '@/pages/AccountsPage';
 import { DashboardPage } from '@/pages/DashboardPage';
+import { QuotaForecastPage } from '@/pages/QuotaForecastPage';
 import { AiProvidersPage } from '@/pages/AiProvidersPage';
 import { AiProvidersClaudeEditLayout } from '@/pages/AiProvidersClaudeEditLayout';
 import { AiProvidersClaudeEditPage } from '@/pages/AiProvidersClaudeEditPage';
@@ -330,6 +331,7 @@ const mainRoutes: RouteObject[] = [
   { path: '/ai-providers', element: <AiProvidersPage /> },
   { path: '/ai-providers/*', element: <AiProvidersPage /> },
   { path: '/accounts', element: <AccountsPage /> },
+  { path: '/quota-forecast', element: <QuotaForecastPage /> },
   { path: '/oauth', element: <OAuthPage /> },
   {
     path: '/usage-analytics',
