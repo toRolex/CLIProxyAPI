@@ -1,11 +1,9 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { useEffect, useSyncExternalStore, type ReactNode } from 'react';
-import type * as ReactDomModule from 'react-dom';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MainLayout } from './MainLayout';
 import { acquireOverlayScrollLock } from '@/components/ui/overlayEscapeStack';
-import { getPinnedNavStorageKey } from './navPreferences';
 import type { PluginExtensionManifest, PluginListEntry } from '@/types';
 import { STORAGE_KEY_SIDEBAR } from '@/utils/constants';
 import { useHeaderRefresh, type HeaderRefreshHandler } from '@/hooks/useHeaderRefresh';
@@ -36,18 +34,24 @@ const state = vi.hoisted(() => ({
   isAuthenticated: true,
   lastGetRouteOrder: null as ((pathname: string) => number | null) | null,
   lastPageTransitionSuppressScroll: false,
-  lastPageTransitionRender: null as ((location: { pathname: string; search: string; hash: string; state: unknown; key: string }) => ReactNode) | null,
+  lastPageTransitionRender: null as
+    | ((location: {
+        pathname: string;
+        search: string;
+        hash: string;
+        state: unknown;
+        key: string;
+      }) => ReactNode)
+    | null,
 }));
-vi.mock('react-dom', async () => {
-  const actual = await vi.importActual<typeof ReactDomModule>('react-dom');
-  return { ...actual, createPortal: (node: ReactNode) => node };
-});
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) =>
+    t: (key: string, options?: { label?: string; defaultValue?: string }) =>
       options?.label ? `${key}:${options.label}` : key,
   }),
 }));
+
 vi.mock('@/stores', () => {
   const store = (selector: (s: object) => unknown = (value) => value) =>
     selector({
@@ -59,11 +63,9 @@ vi.mock('@/stores', () => {
       fetchConfig: state.fetchConfig,
       clearCache: vi.fn(),
       logout: vi.fn(),
-      theme: 'white',
+      theme: 'dark',
       setTheme: vi.fn(),
-      mode: 'full',
-      setMode: vi.fn(),
-      language: 'en',
+      language: 'zh-CN',
       setLanguage: vi.fn(),
       showNotification: state.showNotification,
     });
@@ -87,12 +89,12 @@ vi.mock('@/stores', () => {
     useAuthStore: Object.assign(store, { getState: () => state }),
     useConfigStore: store,
     useThemeStore: store,
-    useVisualEffectsStore: store,
     useLanguageStore: store,
     useNotificationStore: store,
     usePluginCatalogStore,
   };
 });
+
 vi.mock('@/hooks/usePanelFeatureAvailability', () => ({
   usePanelFeatureAvailability: () => ({
     requestMonitoringAvailable: state.monitoring,
@@ -100,7 +102,9 @@ vi.mock('@/hooks/usePanelFeatureAvailability', () => ({
     reason: state.monitoringReason,
   }),
 }));
+
 vi.mock('@/router/MainRoutes', () => ({ MainRoutes: () => null }));
+
 vi.mock('@/components/common/PageTransition', () => ({
   PageTransition: ({
     getRouteOrder,
@@ -109,7 +113,13 @@ vi.mock('@/components/common/PageTransition', () => ({
   }: {
     getRouteOrder?: (pathname: string) => number | null;
     suppressScroll?: boolean;
-    render?: (location: { pathname: string; search: string; hash: string; state: unknown; key: string }) => ReactNode;
+    render?: (location: {
+      pathname: string;
+      search: string;
+      hash: string;
+      state: unknown;
+      key: string;
+    }) => ReactNode;
   }) => {
     state.lastGetRouteOrder = getRouteOrder ?? null;
     state.lastPageTransitionSuppressScroll = Boolean(suppressScroll);
@@ -117,9 +127,11 @@ vi.mock('@/components/common/PageTransition', () => ({
     return null;
   },
 }));
+
 vi.mock('@/components/common/DatabaseMaintenanceBanner', () => ({
   DatabaseMaintenanceBanner: () => null,
 }));
+
 vi.mock('@/components/common/DatabaseMaintenanceContext', () => ({
   DatabaseMaintenanceProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -137,15 +149,15 @@ function HeaderRefreshFixture({ handler }: { handler: HeaderRefreshHandler }) {
   useHeaderRefresh(handler);
   return null;
 }
+
 const memory = new Map<string, string>();
 const windowListeners = new Map<string, Set<EventListener>>();
-const focusedLabels: string[] = [];
 let footerTriggerMounts = 0;
+
 async function mount(
   path: string,
   hostRoutes = true,
   options: {
-    enablePinnedNav?: boolean;
     routeBase?: string;
     headerRefresh?: HeaderRefreshHandler;
   } = {}
@@ -160,7 +172,6 @@ async function mount(
         <MainLayout
           routeBase={routeBase}
           navigationBase={routeBase}
-          enablePinnedNav={options.enablePinnedNav}
           renderRoute={hostRoutes ? () => undefined : undefined}
         />
       </MemoryRouter>,
@@ -171,11 +182,8 @@ async function mount(
             if (props['data-testid'] === 'license-notices-trigger') {
               footerTriggerMounts += 1;
             }
-            const label = String(props['aria-label'] ?? props.href ?? element.type);
             return {
-              focus: () => {
-                focusedLabels.push(label);
-              },
+              focus: () => {},
               contains: () => false,
             };
           }
@@ -185,25 +193,28 @@ async function mount(
     );
   });
 }
-const section = (label: string) =>
-  renderer!.root
-    .findAllByType('button')
-    .find((node) => node.props['aria-label'] === `nav.group_${label}`)!;
-const maybeSection = (label: string) =>
-  renderer!.root
-    .findAllByType('button')
-    .find((node) => node.props['aria-label'] === `nav.group_${label}`);
-const pinButton = (action: 'pin_item' | 'unpin_item', itemLabel: string) =>
-  renderer!.root
-    .findAllByType('button')
-    .find((node) => node.props['aria-label'] === `nav.${action}:${itemLabel}`);
+
 const navLinks = () =>
   renderer!.root.findAllByType('a').filter((node) => node.props.className?.startsWith('nav-item'));
+
+const subTabLinks = () =>
+  renderer!.root
+    .findAllByType('a')
+    .filter((node) => String(node.props.className ?? '').includes('workspace-subtab'));
+
+const mobileMenuButton = () =>
+  renderer!.root
+    .findAllByType('button')
+    .find((node) => String(node.props.className ?? '').includes('mobile-menu-trigger'))!;
+
+const edgeToggleButton = () =>
+  renderer!.root
+    .findAllByType('button')
+    .find((node) => String(node.props.className ?? '').includes('sidebar-edge-toggle'))!;
 
 beforeEach(() => {
   memory.clear();
   windowListeners.clear();
-  focusedLabels.length = 0;
   footerTriggerMounts = 0;
   catalogListeners.clear();
   state.fetchConfig.mockReset().mockResolvedValue({});
@@ -253,6 +264,7 @@ beforeEach(() => {
     matchMedia: () => ({ matches: false }),
   });
 });
+
 afterEach(async () => {
   if (renderer) await act(async () => renderer?.unmount());
   renderer = undefined;
@@ -280,7 +292,6 @@ describe('MainLayout header refresh notifications', () => {
     ['plugin catalog', 'same-credentials reconnect'],
     ['active page', 'A → B → A'],
   ])('ignores a batch with %s still pending across %s', async (lastTask, transition) => {
-    // Test source targets ES2022; use an externally controlled promise for the last task.
     let finish!: () => void;
     const remaining = new Promise<void>((resolve) => {
       finish = resolve;
@@ -356,28 +367,167 @@ describe('MainLayout header refresh notifications', () => {
   });
 });
 
-describe('original MainLayout console navigation', () => {
+describe('Flat OLED proxy shell navigation', () => {
+  it('renders the proxy brand, flat single-level sidebar with one divider, and 4-icon topbar', async () => {
+    await mount('/accounts');
+
+    // Brand is renamed to proxy
+    const brandName = renderer!.root.findByProps({ className: 'sidebar-brand-name' });
+    expect(brandName.children.join('')).toBe('proxy');
+
+    // Flat single-level sidebar with exactly 1 hairline divider and 10 top-level routes
+    expect(renderer!.root.findAllByProps({ className: 'nav-flat-divider' })).toHaveLength(1);
+    expect(navLinks().map((node) => node.props.href)).toEqual([
+      '/',
+      '/quota-forecast',
+      '/accounts',
+      '/ai-providers',
+      '/oauth',
+      '/logs',
+      '/config',
+      '/api-keys',
+      '/system/updates',
+      '/system',
+    ]);
+
+    // Minimal 4-icon topbar (Refresh, Language, Theme, Logout) and no breadcrumbs
+    expect(renderer!.root.findAllByProps({ className: 'app-breadcrumb' })).toHaveLength(0);
+    const navbarRight = renderer!.root.findByProps({ className: 'navbar-right' });
+    const topbarButtons = navbarRight.findAllByType('button');
+    expect(topbarButtons.map((node) => node.props['aria-label'])).toEqual([
+      'header.refresh_all',
+      'language.switch',
+      'theme.switch',
+      'header.logout',
+    ]);
+  });
+
+  it('highlights the Observe sidebar entry and renders in-page sub-tabs for observe routes', async () => {
+    await mount('/usage-analytics');
+
+    expect(
+      navLinks()
+        .filter((node) => node.props['aria-current'] === 'page')
+        .map((node) => node.props.href)
+    ).toEqual(['/quota-forecast']);
+
+    expect(subTabLinks().map((node) => node.props.href)).toEqual([
+      '/quota-forecast',
+      '/monitoring',
+      '/usage-analytics',
+      '/model-prices',
+    ]);
+    expect(
+      subTabLinks()
+        .filter((node) => node.props['aria-current'] === 'page')
+        .map((node) => node.props.href)
+    ).toEqual(['/usage-analytics']);
+  });
+
+  it('highlights System Config and renders in-page sub-tabs for system cluster routes', async () => {
+    await mount('/system/runtime');
+
+    expect(
+      navLinks()
+        .filter((node) => node.props['aria-current'] === 'page')
+        .map((node) => node.props.href)
+    ).toEqual(['/system']);
+
+    expect(subTabLinks().map((node) => node.props.href)).toEqual([
+      '/system',
+      '/system/runtime',
+      '/usage-maintenance',
+    ]);
+    expect(
+      subTabLinks()
+        .filter((node) => node.props['aria-current'] === 'page')
+        .map((node) => node.props.href)
+    ).toEqual(['/system/runtime']);
+  });
+
+  it('selects updates directly without marking system config active', async () => {
+    await mount('/system/updates');
+    expect(
+      navLinks()
+        .filter((node) => node.props['aria-current'] === 'page')
+        .map((node) => node.props.href)
+    ).toEqual(['/system/updates']);
+    expect(subTabLinks()).toHaveLength(0);
+  });
+
+  it('respects monitoring and model pricing feature gates and hides host-only api-keys in Panel', async () => {
+    state.monitoring = false;
+    state.prices = false;
+    await mount('/quota-forecast', false);
+
+    expect(navLinks().map((node) => node.props.href)).not.toContain('/api-keys');
+    // Only Quota Forecast remains in the observe cluster so sub-tabs stay hidden
+    expect(subTabLinks()).toHaveLength(0);
+  });
+
+  it('keeps monitoring and usage analytics sub-tabs when only the collector is switched off', async () => {
+    state.monitoring = false;
+    state.prices = false;
+    state.monitoringReason = 'monitoring_disabled';
+    await mount('/monitoring');
+
+    expect(subTabLinks().map((node) => node.props.href)).toEqual([
+      '/quota-forecast',
+      '/monitoring',
+      '/usage-analytics',
+    ]);
+    expect(
+      subTabLinks()
+        .filter((node) => node.props['aria-current'] === 'page')
+        .map((node) => node.props.href)
+    ).toEqual(['/monitoring']);
+  });
+
+  it('persists desktop sidebar collapse via the edge capsule toggle and tolerates storage failures', async () => {
+    await mount('/accounts');
+    const shell = () =>
+      renderer!.root
+        .findAllByType('div')
+        .find((node) => String(node.props.className ?? '').includes('app-shell'))!;
+
+    expect(shell().props.className.split(/\s+/)).not.toContain('sidebar-is-collapsed');
+    await act(async () => edgeToggleButton().props.onClick());
+    expect(shell().props.className.split(/\s+/)).toContain('sidebar-is-collapsed');
+    expect(memory.get(STORAGE_KEY_SIDEBAR)).toBe('true');
+
+    vi.stubGlobal('localStorage', {
+      getItem: () => memory.get(STORAGE_KEY_SIDEBAR) ?? null,
+      setItem: () => {
+        throw new Error('quota exceeded');
+      },
+    });
+    await act(async () => edgeToggleButton().props.onClick());
+    expect(shell().props.className.split(/\s+/)).not.toContain('sidebar-is-collapsed');
+  });
+
   it('releases the mobile focus trap and scroll lock when resizing to desktop', async () => {
     let onViewportChange: ((event: { matches: boolean }) => void) | undefined;
     const mobileViewport = {
       matches: true,
-      addEventListener: vi.fn((_event: string, listener: (event: { matches: boolean }) => void) => {
-        onViewportChange = listener;
-      }),
+      addEventListener: vi.fn(
+        (_event: string, listener: (event: { matches: boolean }) => void) => {
+          onViewportChange = listener;
+        }
+      ),
       removeEventListener: vi.fn(),
     };
     vi.spyOn(window, 'matchMedia').mockReturnValue(mobileViewport as unknown as MediaQueryList);
     const previousFocus = { isConnected: true, focus: vi.fn() };
     Object.assign(document, { activeElement: previousFocus });
     await mount('/accounts');
-    await act(async () =>
-      renderer!.root.findByProps({ className: 'hamburger-container' }).props.onClick()
-    );
+
+    await act(async () => mobileMenuButton().props.onClick());
     expect(document.body.style.overflow).toBe('hidden');
     expect(renderer!.root.findByType('aside').props.className.split(/\s+/)).toContain('open');
     const keyboardListener = vi
       .mocked(document.addEventListener)
       .mock.calls.find(([event]) => event === 'keydown')?.[1];
+
     mobileViewport.matches = false;
     await act(async () => onViewportChange?.({ matches: false }));
     expect(document.body.style.overflow).toBe('');
@@ -396,412 +546,26 @@ describe('original MainLayout console navigation', () => {
     vi.spyOn(window, 'matchMedia').mockReturnValue(mobileViewport as unknown as MediaQueryList);
     await mount('/accounts');
 
-    // Sequence 1: sidebar opens -> modal acquires lock -> sidebar closes -> modal releases lock
-    await act(async () =>
-      renderer!.root.findByProps({ className: 'hamburger-container' }).props.onClick()
-    );
+    await act(async () => mobileMenuButton().props.onClick());
     expect(document.body.style.overflow).toBe('hidden');
     expect(document.documentElement.style.overflow).toBe('hidden');
 
     const releaseModalA = acquireOverlayScrollLock('modal');
-    await act(async () =>
-      renderer!.root.findByProps({ className: 'hamburger-container' }).props.onClick()
-    );
+    await act(async () => mobileMenuButton().props.onClick());
     expect(document.body.style.overflow).toBe('hidden');
 
     releaseModalA();
     expect(document.body.style.overflow).toBe('');
     expect(document.documentElement.style.overflow).toBe('');
 
-    // Sequence 2: modal acquires lock -> sidebar opens -> modal releases lock -> sidebar closes
     const releaseModalB = acquireOverlayScrollLock('modal');
-    await act(async () =>
-      renderer!.root.findByProps({ className: 'hamburger-container' }).props.onClick()
-    );
+    await act(async () => mobileMenuButton().props.onClick());
     releaseModalB();
     expect(document.body.style.overflow).toBe('hidden');
 
-    await act(async () =>
-      renderer!.root.findByProps({ className: 'hamburger-container' }).props.onClick()
-    );
+    await act(async () => mobileMenuButton().props.onClick());
     expect(document.body.style.overflow).toBe('');
     expect(document.documentElement.style.overflow).toBe('');
-  });
-
-  it('opens only the current group and keeps dashboard directly reachable', async () => {
-    await mount('/accounts');
-    expect(section('resources').props['aria-expanded']).toBe(true);
-    expect(section('system').props['aria-expanded']).toBe(false);
-    expect(navLinks().map((node) => node.props.href)).toEqual([
-      '/',
-      '/accounts',
-      '/ai-providers',
-      '/oauth',
-    ]);
-    expect(
-      renderer!.root
-        .findAllByType('button')
-        .filter((node) => node.props.title === 'header.refresh_all')
-    ).toHaveLength(1);
-  });
-
-  it('persists group choices and opens the destination group after route navigation', async () => {
-    await mount('/accounts');
-    await act(async () => section('observe').props.onClick({}));
-    expect(JSON.parse(memory.get(`${STORAGE_KEY_SIDEBAR}-sections`)!)).toMatchObject({
-      resources: true,
-      observe: true,
-    });
-    await act(async () => section('observe').props.onClick({}));
-    expect(section('observe').props['aria-expanded']).toBe(false);
-    await act(async () => navigate('/usage-analytics'));
-    expect(section('observe').props['aria-expanded']).toBe(true);
-    expect(
-      navLinks()
-        .filter((node) => node.props['aria-current'] === 'page')
-        .map((node) => node.props.href)
-    ).toEqual(['/usage-analytics']);
-  });
-
-  it('keeps an explicitly persisted collapsed section on initial load while opening a newly navigated destination section', async () => {
-    const sectionsKey = `${STORAGE_KEY_SIDEBAR}-sections`;
-    memory.set(sectionsKey, JSON.stringify({ resources: false }));
-    await mount('/accounts');
-
-    expect(section('resources').props['aria-expanded']).toBe(false);
-    expect(JSON.parse(memory.get(sectionsKey)!)).toMatchObject({ resources: false });
-
-    await act(async () => navigate('/usage-analytics'));
-    expect(section('observe').props['aria-expanded']).toBe(true);
-    expect(JSON.parse(memory.get(sectionsKey)!)).toMatchObject({
-      resources: false,
-      observe: true,
-    });
-  });
-
-  it('keeps an explicitly persisted collapsed plugins section when plugin nav resolves asynchronously on initial load', async () => {
-    state.connectionStatus = 'connected';
-    state.supportsPlugin = true;
-    const sectionsKey = `${STORAGE_KEY_SIDEBAR}-sections`;
-    memory.set(sectionsKey, JSON.stringify({ plugins: false }));
-
-    let resolvePlugins: (() => void) | undefined;
-    const deferred = new Promise<void>((resolve) => {
-      resolvePlugins = resolve;
-    });
-    state.ensurePluginCatalogLoaded.mockReturnValueOnce(deferred);
-
-    await mount('/plugin-pages/demo-plugin');
-    expect(state.ensurePluginCatalogLoaded).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      state.pluginCatalog = {
-        ...state.pluginCatalog,
-        pluginsEnabled: true,
-        plugins: [
-          {
-            id: 'demo-plugin',
-            path: 'plugins/demo-plugin.so',
-            configured: true,
-            registered: true,
-            enabled: true,
-            effectiveEnabled: true,
-            supportsOAuth: false,
-            logo: '',
-            configFields: [],
-            menus: [
-              {
-                menu: 'Demo Plugin Nav',
-                description: 'Demo page',
-                path: '/v0/resource/plugins/demo-plugin/index.html',
-              },
-            ],
-            metadata: {
-              name: 'Demo Plugin',
-              version: '1.0.0',
-              author: 'router-for-me',
-              githubRepository: 'router-for-me/demo-plugin',
-              logo: '',
-              configFields: [],
-            },
-          },
-        ],
-      };
-      notifyCatalog();
-      resolvePlugins?.();
-      await Promise.resolve();
-    });
-
-    expect(section('plugins').props['aria-expanded']).toBe(false);
-    expect(JSON.parse(memory.get(sectionsKey)!)).toMatchObject({ plugins: false });
-  });
-
-  it('persists desktop sidebar collapse and tolerates storage write failures', async () => {
-    await mount('/accounts');
-    const shell = () =>
-      renderer!.root
-        .findAllByType('div')
-        .find((node) => String(node.props.className ?? '').includes('app-shell'))!;
-    const hamburger = () => renderer!.root.findByProps({ className: 'hamburger-container' });
-
-    expect(shell().props.className.split(/\s+/)).not.toContain('sidebar-is-collapsed');
-    await act(async () => hamburger().props.onClick());
-    expect(shell().props.className.split(/\s+/)).toContain('sidebar-is-collapsed');
-    expect(memory.get(STORAGE_KEY_SIDEBAR)).toBe('true');
-
-    vi.stubGlobal('localStorage', {
-      getItem: () => memory.get(STORAGE_KEY_SIDEBAR) ?? null,
-      setItem: () => {
-        throw new Error('quota exceeded');
-      },
-    });
-    await act(async () => hamburger().props.onClick());
-    expect(shell().props.className.split(/\s+/)).not.toContain('sidebar-is-collapsed');
-  });
-
-  it('selects updates without marking the system overview current', async () => {
-    await mount('/system/updates');
-    expect(
-      navLinks()
-        .filter((node) => node.props['aria-current'] === 'page')
-        .map((node) => node.props.href)
-    ).toEqual(['/system/updates']);
-    expect(navLinks().map((node) => node.props.href)).toEqual([
-      '/',
-      '/system',
-      '/system/runtime',
-      '/usage-maintenance',
-      '/config',
-      '/system/updates',
-      '/logs',
-    ]);
-  });
-
-  it('keeps monitoring and model pricing gates and hides the host-only key entry in Panel', async () => {
-    state.monitoring = false;
-    state.prices = false;
-    await mount('/', false);
-    const labels = renderer!.root.findAllByType('button').map((node) => node.props['aria-label']);
-    expect(labels).not.toContain('nav.group_observe');
-    expect(labels).not.toContain('nav.group_clients');
-  });
-
-  it('keeps the monitoring entry when only the collector is switched off', async () => {
-    state.monitoring = false;
-    state.prices = false;
-    state.monitoringReason = 'monitoring_disabled';
-    await mount('/monitoring');
-
-    expect(navLinks().map((node) => node.props.href)).toContain('/monitoring');
-    expect(
-      renderer!.root
-        .findAllByType('button')
-        .map((node) => node.props['aria-label'])
-    ).toContain('nav.group_observe');
-  });
-
-  it('shows the nested provider task after its existing parent breadcrumb', async () => {
-    await mount('/ai-providers/openai/new/models');
-    const breadcrumb = renderer!.root.findByProps({ className: 'app-breadcrumb' });
-    expect(breadcrumb.findAllByType('span').map((node) => node.children.join(''))).toContain(
-      'nav.provider_models'
-    );
-    expect(breadcrumb.findByType('a').props.href).toBe('/ai-providers');
-  });
-});
-
-describe('Full Web pinned navigation (Option A multi-expand)', () => {
-  it('keeps Panel Lite free of pin buttons and Pinned section', async () => {
-    await mount('/accounts', false, { enablePinnedNav: false });
-    expect(maybeSection('pinned')).toBeUndefined();
-    expect(
-      renderer!.root
-        .findAllByType('button')
-        .filter((node) => String(node.props.className ?? '').includes('nav-pin-button'))
-    ).toHaveLength(0);
-  });
-
-  it('pins items in order without navigating or fetching, hides empty source groups, and restores on unpin', async () => {
-    await mount('/accounts', true, { enablePinnedNav: true, routeBase: '/console' });
-    expect(maybeSection('pinned')).toBeUndefined();
-    const initialFetchCalls = state.fetchConfig.mock.calls.length;
-    const initialPluginCalls = state.ensurePluginCatalogLoaded.mock.calls.length;
-
-    // Expand clients (single item: api-keys) alongside resources (Option A multi-expand)
-    await act(async () => section('clients').props.onClick({}));
-    expect(section('resources').props['aria-expanded']).toBe(true);
-    expect(section('clients').props['aria-expanded']).toBe(true);
-
-    // Pin Accounts first: Pinned appears & auto-expands, resources stays open, focus follows pin button
-    focusedLabels.length = 0;
-    await act(async () => pinButton('pin_item', 'nav.accounts')!.props.onClick());
-    expect(section('pinned').props['aria-expanded']).toBe(true);
-    expect(section('resources').props['aria-expanded']).toBe(true);
-    expect(focusedLabels[focusedLabels.length - 1]).toBe('nav.unpin_item:nav.accounts');
-
-    // Pin API Keys second: clients becomes empty and hides automatically
-    await act(async () => pinButton('pin_item', 'nav.api_keys')!.props.onClick());
-    expect(maybeSection('clients')).toBeUndefined();
-
-    // Pinned children preserve chronological pin order, no duplicates in sidebar
-    const pinnedContainer = renderer!.root.findByProps({ id: 'nav-pinned' });
-    expect(pinnedContainer.findAllByType('a').map((node) => node.props.href)).toEqual([
-      '/console/accounts',
-      '/console/api-keys',
-    ]);
-    expect(navLinks().filter((node) => node.props.href === '/console/accounts')).toHaveLength(1);
-
-    // Breadcrumb and canonical route transition order remain anchored to original groups
-    const breadcrumb = renderer!.root.findByProps({ className: 'app-breadcrumb' });
-    expect(breadcrumb.findAllByType('span').map((node) => node.children.join(''))).toContain(
-      'nav.group_resources'
-    );
-    expect(breadcrumb.findAllByType('span').map((node) => node.children.join(''))).not.toContain(
-      'nav.group_pinned'
-    );
-    const accountsOrder = state.lastGetRouteOrder!('/console/accounts');
-    const apiKeysOrder = state.lastGetRouteOrder!('/console/api-keys');
-    expect(accountsOrder).not.toBeNull();
-    expect(apiKeysOrder).not.toBeNull();
-    expect(accountsOrder!).toBeLessThan(apiKeysOrder!);
-
-    // Persistence uses scoped key with version + ordered stable IDs only
-    const scopedKey = getPinnedNavStorageKey('/console', 'fullweb');
-    expect(JSON.parse(memory.get(scopedKey)!)).toEqual({
-      version: 1,
-      pinnedIds: ['resources.accounts', 'clients.api_keys'],
-    });
-
-    // Pinning triggers zero extra network calls
-    expect(state.fetchConfig.mock.calls.length).toBe(initialFetchCalls);
-    expect(state.ensurePluginCatalogLoaded.mock.calls.length).toBe(initialPluginCalls);
-
-    // Unpin API Keys: clients group reappears, focus moves to remaining Pinned sibling
-    focusedLabels.length = 0;
-    await act(async () => pinButton('unpin_item', 'nav.api_keys')!.props.onClick());
-    expect(maybeSection('clients')).toBeDefined();
-    expect(focusedLabels[focusedLabels.length - 1]).toBe('nav.unpin_item:nav.accounts');
-
-    // Unpin last item (Accounts): Pinned hides completely, focus restores onto Accounts pin button
-    focusedLabels.length = 0;
-    await act(async () => pinButton('unpin_item', 'nav.accounts')!.props.onClick());
-    expect(maybeSection('pinned')).toBeUndefined();
-    expect(focusedLabels[focusedLabels.length - 1]).toBe('nav.pin_item:nav.accounts');
-    expect(JSON.parse(memory.get(scopedKey)!)).toEqual({ version: 1, pinnedIds: [] });
-  });
-
-  it('keeps canonical breadcrumb on nested drill-down routes when parent entry is pinned', async () => {
-    const scopedKey = getPinnedNavStorageKey('/console', 'fullweb');
-    memory.set(scopedKey, JSON.stringify({ version: 1, pinnedIds: ['resources.ai_providers'] }));
-    await mount('/ai-providers/openai/new/models', true, {
-      enablePinnedNav: true,
-      routeBase: '/console',
-    });
-
-    expect(section('pinned').props['aria-expanded']).toBe(true);
-    const breadcrumb = renderer!.root.findByProps({ className: 'app-breadcrumb' });
-    const crumbText = breadcrumb.findAllByType('span').map((node) => node.children.join(''));
-    expect(crumbText).toContain('nav.group_resources');
-    expect(crumbText).toContain('nav.provider_models');
-    expect(crumbText).not.toContain('nav.group_pinned');
-  });
-
-  it('highlights a manually collapsed section containing the active route and resets Pinned collapse after empty', async () => {
-    await mount('/accounts', true, { enablePinnedNav: true, routeBase: '/console' });
-    await act(async () => pinButton('pin_item', 'nav.accounts')!.props.onClick());
-    expect(section('pinned').props.className).not.toContain('section-has-active');
-
-    // Manually collapse Pinned while active route is inside it
-    await act(async () => section('pinned').props.onClick({}));
-    expect(section('pinned').props['aria-expanded']).toBe(false);
-    expect(section('pinned').props.className).toContain('section-has-active');
-
-    // Re-expand and unpin last item, then pin again -> Pinned opens automatically
-    await act(async () => section('pinned').props.onClick({}));
-    await act(async () => pinButton('unpin_item', 'nav.accounts')!.props.onClick());
-    expect(maybeSection('pinned')).toBeUndefined();
-    await act(async () => pinButton('pin_item', 'nav.accounts')!.props.onClick());
-    expect(section('pinned').props['aria-expanded']).toBe(true);
-  });
-
-  it('closes the collapsed-sidebar flyout cleanly with focus restoration and syncs storage events', async () => {
-    memory.set(STORAGE_KEY_SIDEBAR, 'true');
-    await mount('/accounts', true, { enablePinnedNav: true, routeBase: '/console' });
-
-    // Open flyout for single-item clients section
-    await act(async () =>
-      section('clients').props.onClick({
-        currentTarget: { getBoundingClientRect: () => ({ top: 120, right: 54 }) },
-      })
-    );
-    expect(renderer!.root.findAllByProps({ className: 'nav-flyout' })).toHaveLength(1);
-
-    // Pin API Keys inside flyout -> clients vanishes, flyout closes cleanly, focus lands on Pinned toggle
-    focusedLabels.length = 0;
-    await act(async () => pinButton('pin_item', 'nav.api_keys')!.props.onClick());
-    expect(renderer!.root.findAllByProps({ className: 'nav-flyout' })).toHaveLength(0);
-    expect(maybeSection('clients')).toBeUndefined();
-    expect(maybeSection('pinned')).toBeDefined();
-    expect(focusedLabels[focusedLabels.length - 1]).toBe('nav.group_pinned');
-
-    // Cross-tab storage event updates pinned state without polling
-    const scopedKey = getPinnedNavStorageKey('/console', 'fullweb');
-    const storageListeners = Array.from(windowListeners.get('storage') ?? []);
-    await act(async () => {
-      for (const listener of storageListeners) {
-        listener({
-          key: scopedKey,
-          newValue: JSON.stringify({ version: 1, pinnedIds: ['system.logs'] }),
-        } as StorageEvent);
-      }
-    });
-    expect(maybeSection('clients')).toBeDefined();
-    expect(maybeSection('pinned')).toBeDefined();
-  });
-
-  it('toggles mobile/touch pin edit mode cleanly and skips sticky focus restoration on pointer clicks', async () => {
-    await mount('/accounts', true, { enablePinnedNav: true, routeBase: '/console' });
-    const aside = () => renderer!.root.findByType('aside');
-    const editToggle = () =>
-      renderer!.root
-        .findAllByType('button')
-        .find((node) => node.props['aria-label'] === 'nav.manage_pinned_aria')!;
-
-    expect(aside().props.className).not.toContain('pin-edit-mode');
-    expect(editToggle().props['aria-pressed']).toBe(false);
-
-    await act(async () => editToggle().props.onClick());
-    expect(aside().props.className).toContain('pin-edit-mode');
-    expect(editToggle().props['aria-pressed']).toBe(true);
-
-    // Pointer click (detail: 1) pins item without leaving sticky focus on the moved pin button
-    focusedLabels.length = 0;
-    await act(async () => pinButton('pin_item', 'nav.accounts')!.props.onClick({ detail: 1 }));
-    expect(focusedLabels).toHaveLength(0);
-    expect(aside().props.className).toContain('pin-edit-mode');
-
-    // Closing edit mode exits pin-edit-mode
-    await act(async () => editToggle().props.onClick());
-    expect(aside().props.className).not.toContain('pin-edit-mode');
-
-    // Opening mobile drawer, enabling edit mode, then closing drawer auto-exits pin-edit-mode
-    const mobileViewport = {
-      matches: true,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    };
-    vi.spyOn(window, 'matchMedia').mockReturnValue(mobileViewport as unknown as MediaQueryList);
-    await act(async () =>
-      renderer!.root.findByProps({ className: 'hamburger-container' }).props.onClick()
-    );
-    expect(aside().props.className.split(/\s+/)).toContain('open');
-    await act(async () => editToggle().props.onClick());
-    expect(aside().props.className.split(/\s+/)).toContain('pin-edit-mode');
-    await act(async () =>
-      renderer!.root.findByProps({ className: 'sidebar-backdrop visible' }).props.onClick()
-    );
-    expect(aside().props.className.split(/\s+/)).not.toContain('open');
-    expect(aside().props.className.split(/\s+/)).not.toContain('pin-edit-mode');
   });
 
   it('resolves owned plugin sidebar icons, resets failed icon state when src changes, and marks transparent plugin shell only for nativeKit manifests', async () => {
@@ -879,7 +643,6 @@ describe('Full Web pinned navigation (Option A multi-expand)', () => {
     expect(appShell().props.className.split(/\s+/)).toContain('plugin-resource-shell');
     expect(appShell().props.className.split(/\s+/)).toContain('plugin-resource-shell-transparent');
 
-    // Cross-plugin logo on legacy-plugin is rejected, leaving only demo-plugin's <img>.
     const initialImgs = renderer!.root
       .findAllByType('img')
       .filter((img) => String(img.props.src ?? '').includes('/v0/resource/plugins/'));
@@ -888,7 +651,6 @@ describe('Full Web pinned navigation (Option A multi-expand)', () => {
       'http://localhost:5173/v0/resource/plugins/demo-plugin/broken.png'
     );
 
-    // Simulate image load failure -> falls back to default icon.
     await act(async () => {
       initialImgs[0].props.onError();
     });
@@ -898,7 +660,6 @@ describe('Full Web pinned navigation (Option A multi-expand)', () => {
         .filter((img) => String(img.props.src ?? '').includes('/v0/resource/plugins/'))
     ).toHaveLength(0);
 
-    // Updating the plugin icon src resets failed state and renders the new image cleanly.
     await act(async () => {
       state.pluginCatalog = {
         ...state.pluginCatalog,
@@ -920,7 +681,6 @@ describe('Full Web pinned navigation (Option A multi-expand)', () => {
       'http://localhost:5173/v0/resource/plugins/demo-plugin/fixed.png'
     );
 
-    // Navigating to legacy-plugin (no nativeKit) keeps plugin-resource-shell opaque.
     await act(async () => navigate('/console/plugin-pages/legacy-plugin/0'));
     expect(appShell().props.className.split(/\s+/)).toContain('plugin-resource-shell');
     expect(appShell().props.className.split(/\s+/)).not.toContain(
@@ -932,21 +692,17 @@ describe('Full Web pinned navigation (Option A multi-expand)', () => {
     await mount('/accounts', true);
     expect(footerTriggerMounts).toBe(1);
 
-    // Distinct routes mount a fresh footer element.
     await act(async () => navigate('/ai-providers'));
     expect(footerTriggerMounts).toBe(2);
 
-    // Same-route search updates keep the current footer mounted.
     await act(async () => navigate('/ai-providers?tab=codex'));
     expect(footerTriggerMounts).toBe(2);
 
-    // Normalized aliases share the same footer key.
     await act(async () => navigate('/dashboard'));
     expect(footerTriggerMounts).toBe(3);
     await act(async () => navigate('/'));
     expect(footerTriggerMounts).toBe(3);
 
-    // Logs viewport-locked mode and scrollable log tabs use distinct footer keys.
     await act(async () => navigate('/logs'));
     expect(footerTriggerMounts).toBe(4);
     await act(async () => navigate('/logs?tab=errors'));
@@ -958,14 +714,12 @@ describe('Full Web pinned navigation (Option A multi-expand)', () => {
   it('wires NavSelectionHighlight frame and desktop HotRouteHost mutual exclusion with PageTransition', async () => {
     await mount('/accounts', true, { routeBase: '/console' });
 
-    // Sidebar nav items sit inside NavSelectionHighlight with stable highlight keys.
     expect(renderer!.root.findAllByProps({ className: 'nav-highlight-frame' })).toHaveLength(1);
     expect(renderer!.root.findAllByProps({ className: 'nav-selection-highlight' })).toHaveLength(1);
     expect(
       navLinks().every((link) => typeof link.props['data-nav-highlight-key'] === 'string')
     ).toBe(true);
 
-    // Desktop hot route (/accounts) mounts in HotRouteHost while PageTransition returns null & suppresses scroll.
     expect(state.lastPageTransitionSuppressScroll).toBe(true);
     expect(
       state.lastPageTransitionRender?.({
@@ -980,7 +734,6 @@ describe('Full Web pinned navigation (Option A multi-expand)', () => {
       renderer!.root.findByProps({ 'data-hot-route': '/accounts' }).props['data-hot-route-active']
     ).toBe('true');
 
-    // Navigating to a non-hot route (/system) parks /accounts in HotRouteHost and hands off to PageTransition.
     await act(async () => navigate('/console/system'));
     expect(state.lastPageTransitionSuppressScroll).toBe(false);
     expect(

@@ -9,8 +9,7 @@ import { FreshExternalConnection } from './FreshExternalConnection';
 import { FreshInferencePrefixCompletion } from './FreshInferencePrefixCompletion';
 import { FullWebIcon } from './FullWebIcon';
 import { SplashScreen } from '../components/common/SplashScreen';
-import logo from '../assets/brand/cpamp-logo-horizontal-color.svg?inline';
-import logoOnDark from '../assets/brand/cpamp-logo-horizontal-on-dark.svg?inline';
+import { ProxyBrandMark } from '../components/common/ProxyBrandMark';
 import './consoleWorkspace.css';
 import {
   activateFreshSession,
@@ -276,7 +275,7 @@ export function FreshConsolePage({
       <div className="bootstrap-shell">
         <header className="bootstrap-header">
           <a className="console-login-brand" href={context.basePath}>
-            <img src={light ? logo : logoOnDark} alt="CPAMP" />
+            <ProxyBrandMark size={24} showWordmark />
           </a>
           <button className="btn-icon" aria-label={t('theme')} onClick={() => setLight(!light)}>
             <FullWebIcon name={light ? 'moon' : 'sun'} />

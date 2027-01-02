@@ -37,12 +37,6 @@ import {
 } from '@/utils/connection';
 import { LANGUAGE_LABEL_KEYS, LANGUAGE_ORDER } from '@/utils/constants';
 import { isSupportedLanguage } from '@/utils/language';
-import {
-  CPAMP_HORIZONTAL_LOGO_ON_DARK_PNG_SRC_SET,
-  CPAMP_HORIZONTAL_LOGO_ON_DARK_PNG_URL,
-  CPAMP_HORIZONTAL_LOGO_PNG_SRC_SET,
-  CPAMP_HORIZONTAL_LOGO_PNG_URL,
-} from '@/assets/brand';
 import { resolveUsageServiceLoginMode } from './loginMode';
 import { formatLoginError, formatLoginFailure, toLoginError, type LoginError } from './loginError';
 import styles from './LoginPage.module.scss';
@@ -562,18 +556,39 @@ export function LoginPage({ consoleAuth }: { consoleAuth?: ConsoleLoginAdapter }
           >
             <div className={`${styles.loginCard} ${usageServiceNeedsSetup ? styles.setupCard : ''}`}>
               <div className={styles.cardBranding}>
-                <img
-                  src={CPAMP_HORIZONTAL_LOGO_PNG_URL}
-                  srcSet={CPAMP_HORIZONTAL_LOGO_PNG_SRC_SET}
-                  alt="CPAMP"
-                  className={[styles.brandLogo, styles.brandLogoLight].join(' ')}
-                />
-                <img
-                  src={CPAMP_HORIZONTAL_LOGO_ON_DARK_PNG_URL}
-                  srcSet={CPAMP_HORIZONTAL_LOGO_ON_DARK_PNG_SRC_SET}
-                  alt="CPAMP"
-                  className={[styles.brandLogo, styles.brandLogoDark].join(' ')}
-                />
+                <div className="sidebar-brand-proxy" style={{ gap: '12px' }}>
+                  <span className="sidebar-brand-badge" style={{ width: '32px', height: '32px' }} aria-hidden="true">
+                    <svg width="32" height="32" viewBox="0 0 100 100" fill="none">
+                      <defs>
+                        <mask id="proxy-login-cutout">
+                          <rect width="100" height="100" fill="white" />
+                          <g
+                            stroke="black"
+                            strokeWidth="12"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            fill="none"
+                          >
+                            <path d="M 3 27 C 26 27, 29 50, 45 50" />
+                            <path d="M 3 73 C 26 73, 29 50, 45 50" />
+                            <path d="M 43 50 L 57 50" />
+                            <path d="M 55 50 C 67 50, 68 27, 97 27" />
+                            <path d="M 55 50 L 97 50" />
+                            <path d="M 55 50 C 67 50, 68 73, 97 73" />
+                          </g>
+                        </mask>
+                      </defs>
+                      <circle
+                        cx="50"
+                        cy="50"
+                        r="44"
+                        fill="currentColor"
+                        mask="url(#proxy-login-cutout)"
+                      />
+                    </svg>
+                  </span>
+                  <span className="sidebar-brand-name" style={{ fontSize: '22px' }}>proxy</span>
+                </div>
               </div>
 
               {usageServiceNeedsSetup && (

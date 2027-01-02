@@ -129,13 +129,18 @@ function buildItem(
   key: AccountPolicyCapabilityKey,
   options: AccountPolicyViewOptions
 ): AccountPolicyViewItem {
-  const capability = status[capabilitySourceKey[key]];
-  const configured = capability.configured ?? capability.enabled;
+  const capability = status?.[capabilitySourceKey[key]] ?? {
+    configured: false,
+    enabled: false,
+    locked: false,
+    source: 'startup' as const,
+  };
+  const configured = capability.configured ?? capability.enabled ?? false;
   const enabled = Boolean(capability.enabled);
   const locked = Boolean(capability.locked);
   const dependencyKey = parseCapabilityKey(capability.dependsOn);
   const dependencyCapability = dependencyKey
-    ? status[capabilitySourceKey[dependencyKey]]
+    ? status?.[capabilitySourceKey[dependencyKey]]
     : undefined;
   const dependencyBlocked = Boolean(
     dependencyKey && dependencyCapability && !dependencyCapability.enabled

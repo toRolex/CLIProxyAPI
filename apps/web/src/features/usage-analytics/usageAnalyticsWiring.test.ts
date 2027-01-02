@@ -124,7 +124,7 @@ describe('usage analytics app wiring', () => {
   });
 
   it('renders full sidebar labels when the sidebar is expanded', () => {
-    expect(layoutSource).toContain('(showSidebarLabels || inFlyout)');
+    expect(layoutSource).toContain('{showSidebarLabels && <span className="nav-label">{item.label}</span>}');
     expect(layoutSource).not.toContain('item.shortLabel ?? item.label');
   });
 

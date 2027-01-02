@@ -59,9 +59,9 @@ export function PerformanceTab({
     usage.telemetryLoading && !telemetry && !usage.telemetryError && !usage.isTransitioning
   );
   const anySampled = Boolean(
-    summary && (summary.latency.sampled || summary.ttft.sampled || summary.tps.sampled)
+    summary && (summary.latency?.sampled || summary.ttft?.sampled || summary.tps?.sampled)
   );
-  const isRetentionTruncated = Boolean(telemetry?.coverage.is_truncated_by_retention);
+  const isRetentionTruncated = Boolean(telemetry?.coverage?.is_truncated_by_retention);
   const dimensionTabs = useMemo<SegmentedTabItem<AnalyticsTelemetryDimension>[]>(
     () => [
       { id: 'model', label: t('usage_analytics.dimension_model') },

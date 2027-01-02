@@ -62,10 +62,10 @@ export function UsageMaintenanceDiagnosticsSection({
       : 0;
 
   const migrationComplete =
-    maintenance?.migration_coverage?.complete ?? maintenance?.readiness.migration_ready ?? false;
+    maintenance?.migration_coverage?.complete ?? maintenance?.readiness?.migration_ready ?? false;
   const aggregateComplete =
     maintenance?.hourly_aggregate_coverage?.complete ??
-    maintenance?.readiness.hourly_aggregate_ready ??
+    maintenance?.readiness?.hourly_aggregate_ready ??
     false;
   const coverageReady = migrationComplete && aggregateComplete;
 
@@ -109,7 +109,7 @@ export function UsageMaintenanceDiagnosticsSection({
         </div>
       ) : null}
 
-      {maintenance && !maintenance.readiness.archive_delete_enabled ? (
+      {maintenance?.readiness && !maintenance.readiness.archive_delete_enabled ? (
         <div className={`${styles.alertBanner} ${styles.alertWarn}`}>
           {t('usage_maintenance.delete_disabled')}
         </div>
@@ -138,13 +138,13 @@ export function UsageMaintenanceDiagnosticsSection({
               </div>
               <span
                 className={`${styles.statusPill} ${
-                  maintenance?.readiness.migration_ready
+                  maintenance?.readiness?.migration_ready
                     ? styles.statusSuccess
                     : styles.statusWarning
                 }`}
               >
                 <span className={styles.statusDot} aria-hidden="true" />
-                {maintenance?.readiness.migration_ready
+                {maintenance?.readiness?.migration_ready
                   ? t('usage_maintenance.migration_status_completed')
                   : t('usage_maintenance.migration_status_pending')}
               </span>
@@ -173,7 +173,7 @@ export function UsageMaintenanceDiagnosticsSection({
                 >
                   <div
                     className={`${styles.progressFill} ${
-                      maintenance?.readiness.migration_ready ? styles.progressFillSuccess : ''
+                      maintenance?.readiness?.migration_ready ? styles.progressFillSuccess : ''
                     }`}
                     style={{ width: `${migrationPercent}%` }}
                   />
@@ -198,13 +198,13 @@ export function UsageMaintenanceDiagnosticsSection({
               </div>
               <span
                 className={`${styles.statusPill} ${
-                  maintenance?.readiness.hourly_aggregate_ready
+                  maintenance?.readiness?.hourly_aggregate_ready
                     ? styles.statusSuccess
                     : styles.statusWarning
                 }`}
               >
                 <span className={styles.statusDot} aria-hidden="true" />
-                {maintenance?.readiness.hourly_aggregate_ready
+                {maintenance?.readiness?.hourly_aggregate_ready
                   ? t('usage_maintenance.aggregate_status_ready')
                   : t('usage_maintenance.aggregate_status_pending')}
               </span>
@@ -233,7 +233,7 @@ export function UsageMaintenanceDiagnosticsSection({
                 >
                   <div
                     className={`${styles.progressFill} ${
-                      maintenance?.readiness.hourly_aggregate_ready
+                      maintenance?.readiness?.hourly_aggregate_ready
                         ? styles.progressFillSuccess
                         : ''
                     }`}
@@ -259,13 +259,13 @@ export function UsageMaintenanceDiagnosticsSection({
             </div>
             <span
               className={`${styles.statusPill} ${
-                maintenance?.readiness.archive_delete_enabled
+                maintenance?.readiness?.archive_delete_enabled
                   ? styles.statusSuccess
                   : styles.statusNeutral
               }`}
             >
               <span className={styles.statusDot} aria-hidden="true" />
-              {maintenance?.readiness.archive_delete_enabled
+              {maintenance?.readiness?.archive_delete_enabled
                 ? t('common.enabled')
                 : t('common.disabled')}
             </span>
@@ -530,7 +530,7 @@ export function UsageMaintenanceDiagnosticsSection({
                   </dt>
                   <dd className={styles.inlineMetricValue}>
                     {t(
-                      maintenance?.readiness.archive_delete_enabled
+                      maintenance?.readiness?.archive_delete_enabled
                         ? 'common.enabled'
                         : 'common.disabled'
                     )}

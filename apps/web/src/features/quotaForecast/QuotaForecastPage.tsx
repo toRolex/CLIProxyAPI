@@ -1009,7 +1009,6 @@ export function QuotaForecastPage() {
                                     className={styles.fuelFill}
                                     style={{
                                       width: `${acc.remaining7d}%`,
-                                      background: getProviderColor(acc.provider),
                                     }}
                                   />
                                 </div>

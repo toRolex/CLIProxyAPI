@@ -13,8 +13,7 @@ import {
   persistFreshLanguage,
 } from './freshLanguage';
 import type { Language } from '../types';
-import logo from '../assets/brand/cpamp-logo-horizontal-color.svg?inline';
-import logoOnDark from '../assets/brand/cpamp-logo-horizontal-on-dark.svg?inline';
+import { ProxyBrandMark } from '../components/common/ProxyBrandMark';
 import { FullWebIcon } from './FullWebIcon';
 import { AppFooter } from '../components/common/AppFooter';
 import { SplashScreen } from '../components/common/SplashScreen';
@@ -467,7 +466,7 @@ export function FreshBootstrapPage({ handoff, transport }: FreshBootstrapPagePro
     <div className="bootstrap-shell" data-testid="fresh-bootstrap-shell">
       <header className="bootstrap-header">
         <div className="brand-group">
-          <img className="journey-logo" src={lightTheme ? logo : logoOnDark} alt="CPAMP" />
+          <ProxyBrandMark size={24} showWordmark className="journey-logo" />
           <span className="badge badge-indigo">
             {phase === 'no_handoff'
               ? discoveryNote?.flow === 'fresh'

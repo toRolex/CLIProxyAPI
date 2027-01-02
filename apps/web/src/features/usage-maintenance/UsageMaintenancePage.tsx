@@ -955,7 +955,7 @@ function UsageMaintenancePageContent() {
   const hasActiveMutex =
     Boolean(maintenance?.active_run && isArchiveRunActiveStatus(maintenance.active_run.status)) ||
     Boolean(maintenance?.active_lock);
-  const archiveReadinessBlocked = Boolean(maintenance && !maintenance.readiness.migration_ready);
+  const archiveReadinessBlocked = Boolean(maintenance?.readiness && !maintenance.readiness.migration_ready);
   // A successful scoped poll is authoritative, even when it omits backfill metadata.
   const historicalBackfill = (maintenanceContext.status ?? serviceStatus)?.historicalBackfill;
   const archiveBackfillBlocked = Boolean(

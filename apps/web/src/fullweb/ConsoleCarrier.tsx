@@ -1,4 +1,4 @@
-import symbol from '../assets/brand/cpamp-symbol-color.svg';
+import { ProxyBrandMark } from '../components/common/ProxyBrandMark';
 import './consoleCarrier.css';
 
 // This lazy module proves the future Console loading seam in the same dist.
@@ -22,7 +22,7 @@ export function ConsoleCarrier() {
   }, []);
   return (
     <p className="technical-carrier">
-      <img src={symbol} alt="" />
+      <ProxyBrandMark size={20} />
       Console loading boundary — technical carrier only; API probe: {probe}
     </p>
   );

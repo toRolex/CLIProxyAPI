@@ -18,19 +18,24 @@
   background: var(--bg-primary);
   box-shadow: var(--app-specular-highlight);
   transition:
-    transform 0.18s ease,
-    border-color 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    transform 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color 140ms ease-out,
+    background-color 140ms ease-out;
 
-  &:hover {
-    z-index: 5;
-    transform: translateY(-1px);
-    border-color: var(--border-primary);
+  :global([data-theme='dark']) & {
+    border-color: transparent;
+    box-shadow: none;
   }
 
   &:focus-within {
     z-index: 5;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card:hover {
+    z-index: 5;
+    background: var(--surface-subtle);
   }
 }
 

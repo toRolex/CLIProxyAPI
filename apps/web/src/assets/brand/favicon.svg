@@ -1,32 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <style>
-    .s0 { stop-color: #2580FF; }
-    .s1 { stop-color: #0A5EFF; }
-    .s2 { stop-color: #0044CC; }
-    .g-tl { fill: #6EE4FF; }
-    .g-tr { fill: #1E7EFF; }
-    .g-bl { fill: #1294FA; }
-    .g-br { fill: #0044C8; }
-    @media (prefers-color-scheme: dark) {
-      .s0 { stop-color: #63B8FF; }
-      .s1 { stop-color: #2880FF; }
-      .s2 { stop-color: #0C56E6; }
-      .g-tl { fill: #9EEFFF; }
-      .g-tr { fill: #3D9BFF; }
-      .g-bl { fill: #24A6FF; }
-      .g-br { fill: #0D5BE0; }
-    }
-  </style>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <rect width="100" height="100" rx="22" fill="#000000" />
   <defs>
-    <linearGradient id="cpamp-fav-arms" x1="8" y1="2" x2="56" y2="62" gradientUnits="userSpaceOnUse">
-      <stop class="s0" offset="0" stop-color="#2580FF"/>
-      <stop class="s1" offset="0.5" stop-color="#0A5EFF"/>
-      <stop class="s2" offset="1" stop-color="#0044CC"/>
-    </linearGradient>
+    <mask id="proxy-fav-cutout">
+      <rect width="100" height="100" fill="white" />
+      <g stroke="black" stroke-width="11.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <path d="M 7 29 C 28 29, 31 50, 45 50" />
+        <path d="M 7 71 C 28 71, 31 50, 45 50" />
+        <path d="M 43 50 L 57 50" />
+        <path d="M 55 50 C 66 50, 67 29, 93 29" />
+        <path d="M 55 50 L 93 50" />
+        <path d="M 55 50 C 66 50, 67 71, 93 71" />
+      </g>
+    </mask>
   </defs>
-  <path fill="url(#cpamp-fav-arms)" d="M30 4.47A1.5 1.5 0 0 0 27.77 3.16L6.16 15.2A4.2 4.2 0 0 0 4 18.87L4 29.1A0.9 0.9 0 0 0 4.9 30L10.63 30A0.9 0.9 0 0 0 11.26 29.74L13.94 27.06A0.9 0.9 0 0 0 14.2 26.43L14.2 23.57A2 2 0 0 1 15.23 21.82L29.54 13.85A0.9 0.9 0 0 0 30 13.06Z M34 13.06A0.9 0.9 0 0 0 34.46 13.85L48.77 21.82A2 2 0 0 1 49.8 23.57L49.8 26.43A0.9 0.9 0 0 0 50.06 27.06L52.74 29.74A0.9 0.9 0 0 0 53.37 30L59.1 30A0.9 0.9 0 0 0 60 29.1L60 18.87A4.2 4.2 0 0 0 57.84 15.2L36.23 3.16A1.5 1.5 0 0 0 34 4.47Z M30 50.94A0.9 0.9 0 0 0 29.54 50.15L15.23 42.18A2 2 0 0 1 14.2 40.43L14.2 37.57A0.9 0.9 0 0 0 13.94 36.94L11.26 34.26A0.9 0.9 0 0 0 10.63 34L4.9 34A0.9 0.9 0 0 0 4 34.9L4 45.13A4.2 4.2 0 0 0 6.16 48.8L27.77 60.84A1.5 1.5 0 0 0 30 59.53Z M34 59.53A1.5 1.5 0 0 0 36.23 60.84L57.84 48.8A4.2 4.2 0 0 0 60 45.13L60 34.9A0.9 0.9 0 0 0 59.1 34L53.37 34A0.9 0.9 0 0 0 52.74 34.26L50.06 36.94A0.9 0.9 0 0 0 49.8 37.57L49.8 40.43A2 2 0 0 1 48.77 42.18L34.46 50.15A0.9 0.9 0 0 0 34 50.94Z"/>
-  <path class="g-tl" d="M32 18.4L32 32L18.4 32Z" fill="#6EE4FF"/>
-  <path class="g-tr" d="M32 18.4L45.6 32L32 32Z" fill="#1E7EFF"/>
-  <path class="g-bl" d="M18.4 32L32 32L32 45.6Z" fill="#1294FA"/>
-  <path class="g-br" d="M32 32L45.6 32L32 45.6Z" fill="#0044C8"/>
+  <circle cx="50" cy="50" r="38" fill="#ffffff" mask="url(#proxy-fav-cutout)" />
 </svg>

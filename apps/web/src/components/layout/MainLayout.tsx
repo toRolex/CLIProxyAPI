@@ -8,25 +8,18 @@ import {
   useRef,
   useState,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, type Location } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { configurationText } from '@/i18n/configurationWorkspace';
 import { Button } from '@/components/ui/Button';
 import { acquireOverlayScrollLock } from '@/components/ui/overlayEscapeStack';
 import { AppFooter } from '@/components/common/AppFooter';
-import { AnnualStoryTopbarButton } from '@/components/common/AnnualStoryEntry';
-import { isAnnualStoryAvailable } from '@/components/common/annualStoryPolicy';
 import { PageTransition } from '@/components/common/PageTransition';
 import { TopProgressBar } from '@/components/common/TopProgressBar';
 import { DatabaseMaintenanceBanner } from '@/components/common/DatabaseMaintenanceBanner';
 import { DatabaseMaintenanceProvider } from '@/components/common/DatabaseMaintenanceContext';
 import { MainRoutes } from '@/router/MainRoutes';
 import {
-  IconChevronRight,
-  IconGithub,
-  IconPin,
-  IconPinOff,
   IconSidebarAuthFiles,
   IconSidebarClients,
   IconSidebarConfig,
@@ -44,18 +37,12 @@ import {
   IconSidebarUsage,
 } from '@/components/ui/icons';
 import {
-  CPAMP_SYMBOL_COLOR_PNG_URL,
-  CPAMP_WORDMARK_COLOR_PNG_URL,
-  CPAMP_WORDMARK_ON_DARK_PNG_URL,
-} from '@/assets/brand';
-import {
   useAuthStore,
   useConfigStore,
   useLanguageStore,
   useNotificationStore,
   usePluginCatalogStore,
   useThemeStore,
-  useVisualEffectsStore,
 } from '@/stores';
 import {
   collectPluginResourceEntries,
@@ -77,34 +64,18 @@ import { prefixRouteBase, stripRouteBase } from '@/router/routeBase';
 import { isHotKeepAliveRoute } from '@/router/routeActivity';
 import { LANGUAGE_LABEL_KEYS, LANGUAGE_ORDER, STORAGE_KEY_SIDEBAR } from '@/utils/constants';
 import { isSupportedLanguage } from '@/utils/language';
-import type { Theme, VisualEffectsMode } from '@/types';
-import {
-  getNavSectionsStorageKey,
-  getPinnedNavStorageKey,
-  parsePinnedNavPreference,
-  pinNavItem,
-  readOpenNavSections,
-  readPinnedNavIds,
-  unpinNavItem,
-  writeOpenNavSections,
-  writePinnedNavIds,
-  type NavPreferenceMode,
-} from './navPreferences';
+import type { Theme } from '@/types';
 import {
   buildCanonicalNavModel,
-  findNavSectionByItemId,
-  PINNED_SECTION_ID,
-  projectNavSections,
+  CANONICAL_NAV_IDS,
   type NavItem,
   type NavSidebarIconSet,
 } from './navRegistry';
 import { HotRouteHost, useDesktopHotRoutesEnabled } from './HotRouteHost';
 import { NavSelectionHighlight } from './NavSelectionHighlight';
+import { RouteErrorBoundary } from './RouteErrorBoundary';
 
-const SIDEBAR_ICON_SIZE = 20;
-const PIN_BUTTON_ICON_SIZE = 13;
-const GITHUB_REPOSITORY_URL = 'https://github.com/cpamp-hq/cpamp';
-const NAV_SECTIONS_STORAGE_KEY = `${STORAGE_KEY_SIDEBAR}-sections`;
+const SIDEBAR_ICON_SIZE = 16;
 
 const getSidebarStorage = (): Pick<Storage, 'getItem' | 'setItem'> | null => {
   try {
@@ -196,18 +167,9 @@ const headerIcons = {
       <path d="m6 6 12 12" />
     </svg>
   ),
-  sidebarCollapse: (
-    <svg {...headerIconProps}>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M9 4v16" />
-      <path d="m16 9-3 3 3 3" />
-    </svg>
-  ),
-  sidebarExpand: (
-    <svg {...headerIconProps}>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M9 4v16" />
-      <path d="m13 9 3 3-3 3" />
+  chevronLeft: (
+    <svg {...headerIconProps} width={12} height={12}>
+      <path d="m15 18-6-6 6-6" />
     </svg>
   ),
   language: (
@@ -246,23 +208,6 @@ const headerIcons = {
       <path d="M9.5 15v-2h2" />
     </svg>
   ),
-  visualEffectsFull: (
-    <svg {...headerIconProps}>
-      <path d="m12 3 1.85 5.15L19 10l-5.15 1.85L12 17l-1.85-5.15L5 10l5.15-1.85L12 3z" />
-      <path d="M5 3v4" />
-      <path d="M3 5h4" />
-      <path d="M19 17v4" />
-      <path d="M17 19h4" />
-    </svg>
-  ),
-  visualEffectsReduced: (
-    <svg {...headerIconProps}>
-      <path d="M4 14a8 8 0 0 1 16 0" />
-      <path d="M12 14l4-5" />
-      <path d="M8 14h8" />
-      <path d="M5 19h14" />
-    </svg>
-  ),
   logout: (
     <svg {...headerIconProps}>
       <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
@@ -282,19 +227,6 @@ const THEME_OPTIONS: Array<{
   { key: 'dark', labelKey: 'theme.dark', icon: headerIcons.moon },
 ];
 
-const VISUAL_EFFECTS_OPTIONS: Array<{
-  key: VisualEffectsMode;
-  labelKey: string;
-  icon: ReactNode;
-}> = [
-  { key: 'full', labelKey: 'visual_effects.full', icon: headerIcons.visualEffectsFull },
-  {
-    key: 'reduced',
-    labelKey: 'visual_effects.reduced',
-    icon: headerIcons.visualEffectsReduced,
-  },
-];
-
 function PluginSidebarIcon({ src }: { src: string }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const showImage = Boolean(src) && failedSrc !== src;
@@ -305,16 +237,6 @@ function PluginSidebarIcon({ src }: { src: string }) {
     <IconSidebarPlugins size={SIDEBAR_ICON_SIZE} />
   );
 }
-
-type PendingPinFocus = {
-  mode: 'pin' | 'unpin';
-  inFlyout: boolean;
-  keyboardTrigger: boolean;
-  itemId: string;
-  sourceSectionId: string;
-  canonicalSectionId?: string;
-  siblingItemIds: string[];
-};
 
 interface MainLayoutProps {
   routeBase?: string;
@@ -340,7 +262,6 @@ interface MainLayoutProps {
 function MainLayoutContent({
   routeBase = '',
   navigationBase = '',
-  enablePinnedNav = false,
   renderRoute,
   onLogout,
   logoutDisabled = false,
@@ -377,8 +298,6 @@ function MainLayoutContent({
 
   const theme = useThemeStore((state) => state.theme);
   const setTheme = useThemeStore((state) => state.setTheme);
-  const visualEffectsMode = useVisualEffectsStore((state) => state.mode);
-  const setVisualEffectsMode = useVisualEffectsStore((state) => state.setMode);
   const language = useLanguageStore((state) => state.language);
   const setLanguage = useLanguageStore((state) => state.setLanguage);
 
@@ -388,38 +307,6 @@ function MainLayoutContent({
   );
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const [visualEffectsMenuOpen, setVisualEffectsMenuOpen] = useState(false);
-  const preferenceMode: NavPreferenceMode = enablePinnedNav ? 'fullweb' : 'panel';
-  const pinnedStorageKey = getPinnedNavStorageKey(routeBase, preferenceMode);
-  const sectionsStorageKey = getNavSectionsStorageKey(
-    routeBase,
-    preferenceMode,
-    NAV_SECTIONS_STORAGE_KEY
-  );
-  const [openNavSections, setOpenNavSections] = useState<Record<string, boolean>>(() =>
-    readOpenNavSections(
-      sectionsStorageKey,
-      enablePinnedNav ? NAV_SECTIONS_STORAGE_KEY : undefined
-    )
-  );
-  const [pinnedNavIds, setPinnedNavIds] = useState<string[]>(() =>
-    enablePinnedNav ? readPinnedNavIds(pinnedStorageKey) : []
-  );
-  const [loadedSectionsKey, setLoadedSectionsKey] = useState(sectionsStorageKey);
-  const [loadedPinnedKey, setLoadedPinnedKey] = useState(enablePinnedNav ? pinnedStorageKey : '');
-  const [pinEditMode, setPinEditMode] = useState(false);
-  const [prevSidebarOpen, setPrevSidebarOpen] = useState(sidebarOpen);
-  const [navFlyout, setNavFlyout] = useState<{ id: string; top: number; left: number } | null>(
-    null
-  );
-  const navFlyoutRef = useRef<HTMLDivElement | null>(null);
-  const [lastNavRoute, setLastNavRoute] = useState<string | null>(null);
-  const [lastAutoExpandedKey, setLastAutoExpandedKey] = useState<string | null>(null);
-  const [initialSectionAutoExpandPending, setInitialSectionAutoExpandPending] = useState(true);
-  const navToggleRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const navPinButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const dashboardLinkRef = useRef<HTMLAnchorElement | null>(null);
-  const pendingPinFocusRef = useRef<PendingPinFocus | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const pluginCatalogEnabled = usePluginCatalogStore((state) => state.pluginsEnabled);
   const catalogPlugins = usePluginCatalogStore((state) => state.plugins);
@@ -428,7 +315,6 @@ function MainLayoutContent({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const languageMenuRef = useRef<HTMLDivElement | null>(null);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
-  const visualEffectsMenuRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const refreshOwnerRef = useRef<object | null>(null);
   useLayoutEffect(() => {
@@ -438,7 +324,7 @@ function MainLayoutContent({
     };
   }, []);
 
-  const fullBrandName = 'CPAMP';
+  const fullBrandName = 'proxy';
   const isLogsPage = routePathname.startsWith('/logs');
   const logsTabParam = isLogsPage ? new URLSearchParams(location.search).get('tab') : null;
   const isLogsViewportLocked =
@@ -587,48 +473,14 @@ function MainLayoutContent({
     };
   }, [themeMenuOpen]);
 
-  useEffect(() => {
-    if (!visualEffectsMenuOpen) {
-      return;
-    }
-
-    const handlePointerDown = (event: MouseEvent) => {
-      if (!visualEffectsMenuRef.current?.contains(event.target as Node)) {
-        setVisualEffectsMenuOpen(false);
-      }
-    };
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setVisualEffectsMenuOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleEscape);
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [visualEffectsMenuOpen]);
-
   const toggleLanguageMenu = useCallback(() => {
     setLanguageMenuOpen((prev) => !prev);
     setThemeMenuOpen(false);
-    setVisualEffectsMenuOpen(false);
   }, []);
 
   const toggleThemeMenu = useCallback(() => {
     setThemeMenuOpen((prev) => !prev);
     setLanguageMenuOpen(false);
-    setVisualEffectsMenuOpen(false);
-  }, []);
-
-  const toggleVisualEffectsMenu = useCallback(() => {
-    setVisualEffectsMenuOpen((prev) => !prev);
-    setLanguageMenuOpen(false);
-    setThemeMenuOpen(false);
   }, []);
 
   const handleThemeSelect = useCallback(
@@ -637,14 +489,6 @@ function MainLayoutContent({
       setThemeMenuOpen(false);
     },
     [setTheme]
-  );
-
-  const handleVisualEffectsSelect = useCallback(
-    (nextMode: VisualEffectsMode) => {
-      setVisualEffectsMode(nextMode);
-      setVisualEffectsMenuOpen(false);
-    },
-    [setVisualEffectsMode]
   );
 
   const handleLanguageSelect = useCallback(
@@ -798,13 +642,42 @@ function MainLayoutContent({
       }
     }
   }
-  const { displaySections, pinnedItemIds } = projectNavSections({
-    canonicalSections,
-    pinnedIds: pinnedNavIds,
-    enablePinnedNav,
-    pinnedSectionLabel: t('nav.group_pinned', { defaultValue: 'Pinned' }),
-    pinnedSectionIcon: sidebarIcons.pinned,
-  });
+
+  const navItemById = new Map<string, NavItem>(navItems.map((item) => [item.id, item]));
+  const pickNavItems = (ids: readonly string[]): NavItem[] =>
+    ids.map((id) => navItemById.get(id)).filter((item): item is NavItem => Boolean(item));
+
+  const observeSection = canonicalSections.find((section) => section.id === 'observe');
+  const observeClusterItems = observeSection?.items ?? [];
+  const observeClusterIds = new Set(observeClusterItems.map((item) => item.id));
+
+  const systemClusterItems = pickNavItems([
+    CANONICAL_NAV_IDS.systemConfig,
+    CANONICAL_NAV_IDS.runtimeStatus,
+    CANONICAL_NAV_IDS.usageMaintenance,
+  ]);
+  const systemClusterIds = new Set(systemClusterItems.map((item) => item.id));
+
+  const pluginSectionItems =
+    canonicalSections.find((section) => section.id === 'plugins')?.items ?? [];
+
+  const flatPrimaryItems: NavItem[] = [
+    dashboardNavItem,
+    ...pickNavItems([
+      CANONICAL_NAV_IDS.quotaForecast,
+      CANONICAL_NAV_IDS.accounts,
+      CANONICAL_NAV_IDS.aiProviders,
+      CANONICAL_NAV_IDS.oauth,
+      CANONICAL_NAV_IDS.logs,
+    ]),
+  ];
+
+  const flatSecondaryItems: NavItem[] = [
+    ...pickNavItems([CANONICAL_NAV_IDS.gatewayManagement, CANONICAL_NAV_IDS.apiKeys]),
+    ...pluginSectionItems,
+    ...pickNavItems([CANONICAL_NAV_IDS.updates, CANONICAL_NAV_IDS.systemConfig]),
+  ];
+
   const getRouteOrder = (pathname: string) => {
     const trimmedPath =
       pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
@@ -903,6 +776,9 @@ function MainLayoutContent({
   const mobileSidebarToggleLabel = sidebarOpen
     ? t('sidebar.toggle_collapse', { defaultValue: 'Close navigation' })
     : t('sidebar.toggle_expand', { defaultValue: 'Open navigation' });
+  const desktopSidebarToggleLabel = sidebarCollapsed
+    ? t('sidebar.toggle_expand', { defaultValue: 'Expand sidebar' })
+    : t('sidebar.toggle_collapse', { defaultValue: 'Collapse sidebar' });
   const normalizedLocationPath =
     routePathname.length > 1 && routePathname.endsWith('/')
       ? routePathname.slice(0, -1)
@@ -920,212 +796,26 @@ function MainLayoutContent({
     [...navItems]
       .sort((a, b) => b.path.length - a.path.length)
       .find((item) => matchesNavPath(item, currentPath)) ?? null;
-  const standaloneRouteLabel =
-    currentPath === '/accounts' ? t('nav.accounts', { defaultValue: t('accounts.title') }) : null;
-  const currentRouteLabel = activeNavItem?.label ?? standaloneRouteLabel ?? fullBrandName;
-  const canonicalSection = findNavSectionByItemId(canonicalSections, activeNavItem?.id);
-  const displaySection = findNavSectionByItemId(displaySections, activeNavItem?.id);
-  const displaySectionId = displaySection?.id;
-  const isHotRouteActive = desktopHotRoutesEnabled && isHotKeepAliveRoute(currentPath);
-  const activeNavHighlightKey = !activeNavItem
+  const activeSidebarItemId = !activeNavItem
     ? null
-    : activeNavItem.id === dashboardNavItem.id
-      ? `item:${dashboardNavItem.id}`
-      : displaySectionId
-        ? !showSidebarLabels || !openNavSections[displaySectionId]
-          ? `section:${displaySectionId}`
-          : `item:${activeNavItem.id}`
-        : null;
+    : observeClusterIds.has(activeNavItem.id)
+      ? CANONICAL_NAV_IDS.quotaForecast
+      : systemClusterIds.has(activeNavItem.id)
+        ? CANONICAL_NAV_IDS.systemConfig
+        : activeNavItem.id;
+  const activeSubTabs: NavItem[] =
+    activeNavItem && observeClusterIds.has(activeNavItem.id) && observeClusterItems.length > 1
+      ? observeClusterItems
+      : activeNavItem && systemClusterIds.has(activeNavItem.id) && systemClusterItems.length > 1
+        ? systemClusterItems
+        : [];
+  const isHotRouteActive = desktopHotRoutesEnabled && isHotKeepAliveRoute(currentPath);
+  const activeNavHighlightKey = activeSidebarItemId ? `item:${activeSidebarItemId}` : null;
   const navHighlightLayoutKey = [
     showSidebarLabels ? 'expanded' : 'collapsed',
-    pinEditMode ? 'pin-edit' : 'normal',
-    displaySections
-      .map(
-        (section) =>
-          `${section.id}:${showSidebarLabels && openNavSections[section.id] ? section.items.length : 0}`
-      )
-      .join('|'),
+    flatPrimaryItems.length,
+    flatSecondaryItems.length,
   ].join('::');
-  const flyoutSection = displaySections.find((section) => section.id === navFlyout?.id);
-  const nestedRouteLabel = currentPath.startsWith('/ai-providers/')
-    ? currentPath.endsWith('/models')
-      ? t('nav.provider_models')
-      : currentPath.includes('/new')
-        ? t('common.add')
-        : t('common.edit')
-    : currentPath === '/monitoring/account-actions'
-      ? t('nav.account_actions')
-      : null;
-
-  // Reload scoped preferences if the deployment scope changes.
-  if (loadedSectionsKey !== sectionsStorageKey) {
-    setLoadedSectionsKey(sectionsStorageKey);
-    setOpenNavSections(
-      readOpenNavSections(
-        sectionsStorageKey,
-        enablePinnedNav ? NAV_SECTIONS_STORAGE_KEY : undefined
-      )
-    );
-    setLastAutoExpandedKey(null);
-    setInitialSectionAutoExpandPending(true);
-  }
-  const expectedPinnedKey = enablePinnedNav ? pinnedStorageKey : '';
-  if (loadedPinnedKey !== expectedPinnedKey) {
-    setLoadedPinnedKey(expectedPinnedKey);
-    setPinnedNavIds(enablePinnedNav ? readPinnedNavIds(pinnedStorageKey) : []);
-  }
-
-  // Manual collapse remains respected until navigation changes the route or the
-  // active item's section resolves for the first time.
-  const isSubsequentRouteChange = lastNavRoute !== null && lastNavRoute !== currentPath;
-  const navRouteChanged = lastNavRoute !== currentPath;
-  const autoExpandKey = `${currentPath}:${displaySectionId ?? ''}`;
-  if (navRouteChanged) {
-    setLastNavRoute(currentPath);
-    setNavFlyout(null);
-    if (isSubsequentRouteChange && initialSectionAutoExpandPending) {
-      setInitialSectionAutoExpandPending(false);
-    }
-  }
-  if (lastAutoExpandedKey !== autoExpandKey) {
-    const respectPersistedCollapse = initialSectionAutoExpandPending && !isSubsequentRouteChange;
-    setLastAutoExpandedKey(autoExpandKey);
-    if (displaySectionId) {
-      if (respectPersistedCollapse) {
-        setInitialSectionAutoExpandPending(false);
-      }
-      setOpenNavSections((current) => {
-        if (respectPersistedCollapse) {
-          // Respect an explicitly persisted collapse choice on initial mount / scope reload.
-          return current[displaySectionId] === undefined
-            ? { ...current, [displaySectionId]: true }
-            : current;
-        }
-        return current[displaySectionId]
-          ? current
-          : { ...current, [displaySectionId]: true };
-      });
-    }
-  }
-
-  // Reset mobile/touch pin edit mode when closing the drawer or disabling pinned nav.
-  if (prevSidebarOpen !== sidebarOpen) {
-    setPrevSidebarOpen(sidebarOpen);
-    if (!sidebarOpen && pinEditMode) {
-      setPinEditMode(false);
-    }
-  }
-  if ((!enablePinnedNav || !showSidebarLabels) && pinEditMode) {
-    setPinEditMode(false);
-  }
-
-  // Close the collapsed flyout cleanly if its section disappears after pinning/unpinning.
-  if (navFlyout && !flyoutSection) {
-    setNavFlyout(null);
-  }
-  useEffect(() => {
-    writeOpenNavSections(sectionsStorageKey, openNavSections);
-  }, [sectionsStorageKey, openNavSections]);
-
-  useEffect(() => {
-    if (!enablePinnedNav) return;
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key !== pinnedStorageKey) return;
-      setPinnedNavIds(parsePinnedNavPreference(event.newValue));
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-    };
-  }, [enablePinnedNav, pinnedStorageKey]);
-
-  useLayoutEffect(() => {
-    const pending = pendingPinFocusRef.current;
-    if (!pending) return;
-    pendingPinFocusRef.current = null;
-
-    const focusElement = (element: HTMLElement | null | undefined): boolean => {
-      if (!element || typeof element.focus !== 'function') return false;
-      element.focus();
-      return true;
-    };
-
-    const focusFirstPinButton = (ids: string[], prefix: string): boolean => {
-      for (const candidateId of ids) {
-        if (focusElement(navPinButtonRefs.current[`${prefix}${candidateId}`])) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    if (pending.inFlyout) {
-      const stillOpen = Boolean(navFlyout && displaySections.some((s) => s.id === navFlyout.id));
-      if (stillOpen) {
-        if (!pending.keyboardTrigger) return;
-        if (focusFirstPinButton(pending.siblingItemIds, 'flyout:')) return;
-        if (focusElement(navFlyoutRef.current?.querySelector?.<HTMLElement>('a, button'))) return;
-        return;
-      }
-      if (
-        pending.mode === 'pin' &&
-        focusElement(navToggleRefs.current[PINNED_SECTION_ID])
-      ) {
-        return;
-      }
-      if (
-        pending.canonicalSectionId &&
-        focusElement(navToggleRefs.current[pending.canonicalSectionId])
-      ) {
-        return;
-      }
-      if (focusElement(navToggleRefs.current[pending.sourceSectionId])) return;
-      const fallbackToggle = displaySections
-        .map((section) => navToggleRefs.current[section.id])
-        .find(Boolean);
-      if (focusElement(fallbackToggle)) return;
-      focusElement(dashboardLinkRef.current);
-      return;
-    }
-
-    if (!pending.keyboardTrigger) return;
-
-    if (pending.mode === 'pin') {
-      if (focusElement(navPinButtonRefs.current[`sidebar:${pending.itemId}`])) return;
-      if (focusElement(navToggleRefs.current[PINNED_SECTION_ID])) return;
-    } else {
-      if (focusFirstPinButton(pending.siblingItemIds, 'sidebar:')) return;
-      if (focusElement(navPinButtonRefs.current[`sidebar:${pending.itemId}`])) return;
-      if (
-        pending.canonicalSectionId &&
-        focusElement(navToggleRefs.current[pending.canonicalSectionId])
-      ) {
-        return;
-      }
-    }
-    if (focusElement(navToggleRefs.current[pending.sourceSectionId])) return;
-    focusElement(dashboardLinkRef.current);
-  }, [displaySections, navFlyout, openNavSections, pinnedNavIds]);
-
-  useEffect(() => {
-    if (!navFlyout) return;
-    navFlyoutRef.current?.querySelector<HTMLAnchorElement>('a')?.focus();
-    const closeOnOutsideClick = (event: MouseEvent) => {
-      if (
-        !navFlyoutRef.current?.contains(event.target as Node) &&
-        !navToggleRefs.current[navFlyout.id]?.contains(event.target as Node)
-      ) {
-        setNavFlyout(null);
-      }
-    };
-    const closeOnResize = () => setNavFlyout(null);
-    document.addEventListener('mousedown', closeOnOutsideClick);
-    window.addEventListener('resize', closeOnResize);
-    return () => {
-      document.removeEventListener('mousedown', closeOnOutsideClick);
-      window.removeEventListener('resize', closeOnResize);
-    };
-  }, [navFlyout]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -1164,75 +854,47 @@ function MainLayoutContent({
     };
   }, [sidebarOpen]);
 
-  const handleTogglePin = (
-    item: NavItem,
-    sourceSectionId: string,
-    inFlyout: boolean,
-    event?: { detail?: number }
+  const handleNavClick = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    path: string,
+    target: string
   ) => {
-    if (!enablePinnedNav || item.pinnable === false) return;
-    const currentlyPinned = pinnedItemIds.has(item.id);
-    const sourceSection = displaySections.find((section) => section.id === sourceSectionId);
-    const sourceIds = sourceSection ? sourceSection.items.map((entry) => entry.id) : [];
-    const currentIndex = sourceIds.indexOf(item.id);
-    const siblingItemIds = [
-      ...sourceIds.slice(currentIndex + 1),
-      ...sourceIds.slice(0, Math.max(0, currentIndex)).reverse(),
-    ];
-    const itemCanonicalSectionId = findNavSectionByItemId(canonicalSections, item.id)?.id;
-
-    pendingPinFocusRef.current = {
-      mode: currentlyPinned ? 'unpin' : 'pin',
-      inFlyout,
-      keyboardTrigger: !event || event.detail === 0,
-      itemId: item.id,
-      sourceSectionId,
-      canonicalSectionId: itemCanonicalSectionId,
-      siblingItemIds,
-    };
-    const nextPinnedIds = currentlyPinned
-      ? unpinNavItem(pinnedNavIds, item.id)
-      : pinNavItem(pinnedNavIds, item.id);
-    writePinnedNavIds(pinnedStorageKey, nextPinnedIds);
-    setPinnedNavIds(nextPinnedIds);
-
-    if (!currentlyPinned) {
-      // Always reveal Pinned immediately without collapsing the source section.
-      setOpenNavSections((current) =>
-        current[PINNED_SECTION_ID] ? current : { ...current, [PINNED_SECTION_ID]: true }
-      );
+    if (navigationDisabled) {
+      event.preventDefault();
       return;
     }
-
-    setOpenNavSections((current) => {
-      let changed = false;
-      const next = { ...current };
-      if (nextPinnedIds.length === 0 && PINNED_SECTION_ID in next) {
-        delete next[PINNED_SECTION_ID];
-        changed = true;
-      }
-      if (activeNavItem?.id === item.id && itemCanonicalSectionId && !next[itemCanonicalSectionId]) {
-        next[itemCanonicalSectionId] = true;
-        changed = true;
-      }
-      return changed ? next : current;
-    });
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    setSidebarOpen(false);
+    navigate(navigationBase ? path : routeBase ? target : path);
   };
 
-  const renderNavLink = (item: NavItem, inFlyout = false, sectionId?: string) => {
+  const handleDesktopSidebarToggle = () => {
+    const nextCollapsed = !sidebarCollapsed;
+    setSidebarCollapsed(nextCollapsed);
+    writeSidebarCollapsedPreference(nextCollapsed);
+  };
+
+  const renderFlatNavLink = (item: NavItem) => {
     const target = prefixRouteBase(item.path, navigationBase || routeBase);
-    const active = activeNavItem?.id === item.id;
-    const canPin = Boolean(enablePinnedNav && sectionId && item.pinnable !== false);
-    const isPinned = canPin && pinnedItemIds.has(item.id);
-    const link = (
+    const active = activeSidebarItemId === item.id;
+    return (
       <a
-        ref={!sectionId ? dashboardLinkRef : undefined}
-        key={!canPin ? item.id : undefined}
+        key={item.id}
         href={target}
         aria-current={active ? 'page' : undefined}
         aria-disabled={navigationDisabled || undefined}
         className={`nav-item ${active ? 'active' : ''}`}
-        data-nav-highlight-key={!inFlyout ? `item:${item.id}` : undefined}
+        data-nav-highlight-key={`item:${item.id}`}
         onMouseEnter={() => {
           if (!navigationDisabled && !active) {
             onNavItemIntent?.(item.path);
@@ -1248,69 +910,12 @@ function MainLayoutContent({
             triggerNavPrefetch(item.path, true);
           }
         }}
-        onClick={(event) => {
-          if (navigationDisabled) {
-            event.preventDefault();
-            return;
-          }
-          if (
-            event.defaultPrevented ||
-            event.button !== 0 ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.shiftKey ||
-            event.altKey
-          )
-            return;
-          event.preventDefault();
-          setSidebarOpen(false);
-          setPinEditMode(false);
-          setNavFlyout(null);
-          navigate(navigationBase ? item.path : routeBase ? target : item.path);
-        }}
+        onClick={(event) => handleNavClick(event, item.path, target)}
         title={item.label}
       >
         <span className="nav-icon">{item.icon}</span>
-        {(showSidebarLabels || inFlyout) && <span className="nav-label">{item.label}</span>}
+        {showSidebarLabels && <span className="nav-label">{item.label}</span>}
       </a>
-    );
-
-    if (!canPin || !sectionId) {
-      return link;
-    }
-
-    const pinRefKey = `${inFlyout ? 'flyout:' : 'sidebar:'}${item.id}`;
-    const pinLabel = isPinned
-      ? t('nav.unpin_item', { label: item.label, defaultValue: `Unpin ${item.label}` })
-      : t('nav.pin_item', { label: item.label, defaultValue: `Pin ${item.label}` });
-    return (
-      <div
-        key={item.id}
-        className={`nav-item-row ${active ? 'active' : ''} ${isPinned ? 'is-pinned' : ''}`}
-      >
-        {link}
-        <button
-          ref={(element) => {
-            if (element) {
-              navPinButtonRefs.current[pinRefKey] = element;
-            } else {
-              delete navPinButtonRefs.current[pinRefKey];
-            }
-          }}
-          type="button"
-          className={`nav-pin-button ${isPinned ? 'is-pinned' : ''}`}
-          aria-label={pinLabel}
-          aria-pressed={isPinned}
-          title={pinLabel}
-          onClick={(event) => handleTogglePin(item, sectionId, inFlyout, event)}
-        >
-          {isPinned ? (
-            <IconPinOff size={PIN_BUTTON_ICON_SIZE} />
-          ) : (
-            <IconPin size={PIN_BUTTON_ICON_SIZE} fill="none" />
-          )}
-        </button>
-      </div>
     );
   };
 
@@ -1345,76 +950,22 @@ function MainLayoutContent({
           <div className="navbar-left">
             <button
               type="button"
-              className="hamburger-container"
+              className="hamburger-container mobile-menu-trigger"
               onClick={() => {
-                setNavFlyout(null);
                 if (window.matchMedia('(max-width: 768px)').matches) {
                   setSidebarOpen((prev) => !prev);
                   return;
                 }
-                const nextCollapsed = !sidebarCollapsed;
-                setSidebarCollapsed(nextCollapsed);
-                writeSidebarCollapsedPreference(nextCollapsed);
+                handleDesktopSidebarToggle();
               }}
               title={mobileSidebarToggleLabel}
               aria-label={mobileSidebarToggleLabel}
             >
-              {sidebarOpen
-                ? headerIcons.close
-                : sidebarCollapsed
-                  ? headerIcons.sidebarExpand
-                  : headerIcons.sidebarCollapse}
+              {sidebarOpen ? headerIcons.close : headerIcons.menu}
             </button>
-
-            <nav
-              className="app-breadcrumb"
-              aria-label={t('common.navigation', { defaultValue: 'Navigation' })}
-            >
-              {canonicalSection && (
-                <>
-                  <span className="breadcrumb-item">{canonicalSection.label}</span>
-                  <span className="breadcrumb-separator" aria-hidden="true">
-                    /
-                  </span>
-                </>
-              )}
-              {nestedRouteLabel ? (
-                <>
-                  <a
-                    className="breadcrumb-item"
-                    href={prefixRouteBase(activeNavItem?.path ?? '/', navigationBase || routeBase)}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      if (!navigationDisabled && activeNavItem) {
-                        navigate(
-                          navigationBase
-                            ? activeNavItem.path
-                            : prefixRouteBase(activeNavItem.path, routeBase)
-                        );
-                      }
-                    }}
-                  >
-                    {currentRouteLabel}
-                  </a>
-                  <span className="breadcrumb-separator" aria-hidden="true">
-                    /
-                  </span>
-                  <span className="breadcrumb-item" aria-current="page">
-                    {nestedRouteLabel}
-                  </span>
-                </>
-              ) : (
-                <span className="breadcrumb-item" aria-current="page">
-                  {currentRouteLabel}
-                </span>
-              )}
-            </nav>
           </div>
 
           <div className="navbar-right">
-            {!__PANEL_LITE__ && isAnnualStoryAvailable(featureAvailability) ? (
-              <AnnualStoryTopbarButton from={routePathname} />
-            ) : null}
             <Button
               variant="ghost"
               size="sm"
@@ -1424,19 +975,6 @@ function MainLayoutContent({
             >
               {headerIcons.refresh}
             </Button>
-
-            <a
-              className="btn btn-ghost btn-sm"
-              href={GITHUB_REPOSITORY_URL}
-              target="_blank"
-              rel="noreferrer"
-              title={t('header.open_github')}
-              aria-label={t('header.open_github')}
-            >
-              <span>
-                <IconGithub size={16} />
-              </span>
-            </a>
 
             <div
               className={`language-menu ${languageMenuOpen ? 'open' : ''}`}
@@ -1515,50 +1053,6 @@ function MainLayoutContent({
               )}
             </div>
 
-            <div
-              className={`visual-effects-menu ${visualEffectsMenuOpen ? 'open' : ''}`}
-              ref={visualEffectsMenuRef}
-            >
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={toggleVisualEffectsMenu}
-                title={t('visual_effects.switch')}
-                aria-label={t('visual_effects.switch')}
-                aria-haspopup="menu"
-                aria-expanded={visualEffectsMenuOpen}
-              >
-                {visualEffectsMode === 'full'
-                  ? headerIcons.visualEffectsFull
-                  : headerIcons.visualEffectsReduced}
-              </Button>
-              {visualEffectsMenuOpen && (
-                <div
-                  className="notification entering visual-effects-menu-popover"
-                  role="menu"
-                  aria-label={t('visual_effects.switch')}
-                >
-                  {VISUAL_EFFECTS_OPTIONS.map((option) => (
-                    <button
-                      key={option.key}
-                      type="button"
-                      className={`visual-effects-option ${
-                        visualEffectsMode === option.key ? 'active' : ''
-                      }`}
-                      onClick={() => handleVisualEffectsSelect(option.key)}
-                      role="menuitemradio"
-                      aria-checked={visualEffectsMode === option.key}
-                      title={t(option.labelKey)}
-                      aria-label={t(option.labelKey)}
-                    >
-                      <span className="visual-effects-option-icon">{option.icon}</span>
-                      <span className="visual-effects-option-label">{t(option.labelKey)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
             <Button
               variant="ghost"
               size="sm"
@@ -1591,218 +1085,80 @@ function MainLayoutContent({
             'sidebar',
             sidebarOpen ? 'open' : '',
             sidebarCollapsed ? 'collapsed' : '',
-            pinEditMode ? 'pin-edit-mode' : '',
           ]
             .filter(Boolean)
             .join(' ')}
         >
           <div className="sidebar-brand" title={fullBrandName}>
-            <div className="sidebar-brand-main">
-              <img
-                src={CPAMP_SYMBOL_COLOR_PNG_URL}
-                alt={showSidebarLabels ? '' : 'CPAMP'}
-                className="sidebar-brand-symbol"
-              />
-              {showSidebarLabels && (
-                <>
-                  <img
-                    src={CPAMP_WORDMARK_COLOR_PNG_URL}
-                    alt="CPAMP"
-                    className="sidebar-brand-wordmark sidebar-brand-wordmark-light"
+            <a
+              href={prefixRouteBase('/', navigationBase || routeBase)}
+              className="sidebar-brand-proxy"
+              onClick={(event) =>
+                handleNavClick(
+                  event,
+                  '/',
+                  prefixRouteBase('/', navigationBase || routeBase)
+                )
+              }
+            >
+              <span className="sidebar-brand-badge" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 100 100" fill="none">
+                  <defs>
+                    <mask id="proxy-sidebar-cutout">
+                      <rect width="100" height="100" fill="white" />
+                      <g
+                        stroke="black"
+                        strokeWidth="12"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        fill="none"
+                      >
+                        <path d="M 3 27 C 26 27, 29 50, 45 50" />
+                        <path d="M 3 73 C 26 73, 29 50, 45 50" />
+                        <path d="M 43 50 L 57 50" />
+                        <path d="M 55 50 C 67 50, 68 27, 97 27" />
+                        <path d="M 55 50 L 97 50" />
+                        <path d="M 55 50 C 67 50, 68 73, 97 73" />
+                      </g>
+                    </mask>
+                  </defs>
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="44"
+                    fill="currentColor"
+                    mask="url(#proxy-sidebar-cutout)"
                   />
-                  <img
-                    src={CPAMP_WORDMARK_ON_DARK_PNG_URL}
-                    alt="CPAMP"
-                    className="sidebar-brand-wordmark sidebar-brand-wordmark-dark"
-                  />
-                </>
-              )}
-            </div>
-            {enablePinnedNav && showSidebarLabels && (
-              <button
-                type="button"
-                className={`sidebar-pin-edit-toggle ${pinEditMode ? 'active' : ''}`}
-                aria-pressed={pinEditMode}
-                aria-label={t('nav.manage_pinned_aria', {
-                  defaultValue: 'Manage pinned navigation',
-                })}
-                onClick={() => setPinEditMode((current) => !current)}
-              >
-                <IconPin size={PIN_BUTTON_ICON_SIZE} fill={pinEditMode ? 'currentColor' : 'none'} />
-                <span>
-                  {pinEditMode
-                    ? t('nav.manage_pinned_done', { defaultValue: 'Done' })
-                    : t('nav.manage_pinned', { defaultValue: 'Pin' })}
-                </span>
-              </button>
-            )}
+                </svg>
+              </span>
+              {showSidebarLabels && <span className="sidebar-brand-name">{fullBrandName}</span>}
+            </a>
           </div>
 
-          <nav className="nav-section" onScroll={() => setNavFlyout(null)}>
+          <nav className="nav-section">
             <NavSelectionHighlight
               activeKey={activeNavHighlightKey}
               layoutKey={navHighlightLayoutKey}
             >
-              {renderNavLink(dashboardNavItem)}
-              {displaySections.map((section) => {
-                const isSectionOpen = !!openNavSections[section.id];
-                const isSectionActiveCollapsed =
-                  displaySectionId === section.id && (!showSidebarLabels || !isSectionOpen);
-                return (
-                  <div className="nav-menu-section" key={section.id}>
-                    <button
-                      ref={(element) => {
-                        if (element) {
-                          navToggleRefs.current[section.id] = element;
-                        } else {
-                          delete navToggleRefs.current[section.id];
-                        }
-                      }}
-                      type="button"
-                      data-nav-highlight-key={`section:${section.id}`}
-                      className={[
-                        'nav-section-toggle',
-                        'nav-item',
-                        !showSidebarLabels && displaySectionId === section.id ? 'active' : '',
-                        showSidebarLabels && isSectionActiveCollapsed ? 'section-has-active' : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                      aria-label={section.label}
-                      aria-expanded={
-                        showSidebarLabels ? isSectionOpen : navFlyout?.id === section.id
-                      }
-                    aria-controls={`nav-${section.id}`}
-                    onClick={(event) => {
-                      if (!showSidebarLabels) {
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        setNavFlyout((current) =>
-                          current?.id === section.id
-                            ? null
-                            : {
-                                id: section.id,
-                                top: Math.max(
-                                  8,
-                                  Math.min(
-                                    rect.top,
-                                    window.innerHeight - (section.items.length * 42 + 64)
-                                  )
-                                ),
-                                left: rect.right + 12,
-                              }
-                        );
-                        return;
-                      }
-                      setOpenNavSections((current) => ({
-                        ...current,
-                        [section.id]: !current[section.id],
-                      }));
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'ArrowDown' && !showSidebarLabels) {
-                        event.preventDefault();
-                        event.currentTarget.click();
-                      }
-                    }}
-                    title={section.label}
-                  >
-                    <span className="nav-icon">{section.icon}</span>
-                    {showSidebarLabels && <span className="nav-label">{section.label}</span>}
-                    {showSidebarLabels && (
-                      <span
-                        className={`nav-section-chevron ${isSectionOpen ? 'is-open' : ''}`}
-                        aria-hidden="true"
-                      >
-                        <IconChevronRight size={14} />
-                      </span>
-                    )}
-                  </button>
-                  {showSidebarLabels && isSectionOpen && (
-                    <div className="nav-section-children" id={`nav-${section.id}`}>
-                      {section.items.map((item) => renderNavLink(item, false, section.id))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+              {flatPrimaryItems.map((item) => renderFlatNavLink(item))}
+              {flatSecondaryItems.length > 0 && (
+                <div className="nav-flat-divider" role="separator" />
+              )}
+              {flatSecondaryItems.map((item) => renderFlatNavLink(item))}
             </NavSelectionHighlight>
           </nav>
         </aside>
-        {navFlyout &&
-          flyoutSection &&
-          !showSidebarLabels &&
-          createPortal(
-            <div
-              ref={navFlyoutRef}
-              id={`nav-${flyoutSection.id}`}
-              className="nav-flyout"
-              aria-label={flyoutSection.label}
-              style={{ top: navFlyout.top, left: navFlyout.left }}
-              onBlur={(event) => {
-                if (pendingPinFocusRef.current) return;
-                const next = event.relatedTarget as Node | null;
-                const isGroupToggle = Object.values(navToggleRefs.current).some((toggle) =>
-                  toggle?.contains(next)
-                );
-                if (!event.currentTarget.contains(next) && !isGroupToggle) setNavFlyout(null);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  setNavFlyout(null);
-                  navToggleRefs.current[flyoutSection.id]?.focus();
-                  return;
-                }
-                const activeElement = document.activeElement as HTMLElement | null;
-                if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-                  const row = activeElement?.closest?.('.nav-item-row');
-                  if (!row) return;
-                  const target =
-                    event.key === 'ArrowRight'
-                      ? row.querySelector<HTMLElement>('.nav-pin-button')
-                      : row.querySelector<HTMLElement>('a');
-                  if (target && target !== activeElement) {
-                    event.preventDefault();
-                    target.focus();
-                  }
-                  return;
-                }
-                if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-                event.preventDefault();
-                const links = Array.from(
-                  event.currentTarget.querySelectorAll<HTMLAnchorElement>('a')
-                );
-                if (links.length === 0) return;
-                const activeRow = activeElement?.closest?.('.nav-item-row');
-                const onPinButton = Boolean(activeElement?.classList?.contains('nav-pin-button'));
-                const currentLink = activeRow
-                  ? activeRow.querySelector<HTMLAnchorElement>('a')
-                  : (activeElement as HTMLAnchorElement | null);
-                const current = currentLink ? links.indexOf(currentLink) : -1;
-                const next =
-                  event.key === 'Home'
-                    ? 0
-                    : event.key === 'End'
-                      ? links.length - 1
-                      : (current + (event.key === 'ArrowUp' ? -1 : 1) + links.length) %
-                        links.length;
-                const nextLink = links[next];
-                if (!nextLink) return;
-                if (onPinButton) {
-                  const nextPin = nextLink
-                    .closest?.('.nav-item-row')
-                    ?.querySelector<HTMLElement>('.nav-pin-button');
-                  (nextPin ?? nextLink).focus();
-                  return;
-                }
-                nextLink.focus();
-              }}
-            >
-              <div className="nav-flyout-title">{flyoutSection.label}</div>
-              {flyoutSection.items.map((item) => renderNavLink(item, true, flyoutSection.id))}
-            </div>,
-            document.body
-          )}
+
+        <button
+          type="button"
+          className={`sidebar-edge-toggle ${sidebarCollapsed ? 'is-collapsed' : ''}`}
+          onClick={handleDesktopSidebarToggle}
+          title={desktopSidebarToggleLabel}
+          aria-label={desktopSidebarToggleLabel}
+          aria-expanded={!sidebarCollapsed}
+        >
+          {headerIcons.chevronLeft}
+        </button>
 
         <div
           className={[
@@ -1827,32 +1183,70 @@ function MainLayoutContent({
             {!isPluginResourcePage ? (
               <div id="main-content-banners" className="main-content-banners" />
             ) : null}
-            <PageTransition
-              key={routeBase || 'main'}
-              suppressScroll={isHotRouteActive}
-              render={(targetLocation) => {
-                const routePath = stripRouteBase(targetLocation.pathname, routeBase);
-                if (desktopHotRoutesEnabled && isHotKeepAliveRoute(routePath)) {
-                  return null;
+            {activeSubTabs.length > 1 && !isPluginResourcePage ? (
+              <nav
+                className="workspace-subtabs"
+                aria-label={t('common.navigation', { defaultValue: 'Navigation' })}
+              >
+                {activeSubTabs.map((item) => {
+                  const target = prefixRouteBase(item.path, navigationBase || routeBase);
+                  const active = activeNavItem?.id === item.id;
+                  return (
+                    <a
+                      key={item.id}
+                      href={target}
+                      aria-current={active ? 'page' : undefined}
+                      aria-disabled={navigationDisabled || undefined}
+                      className={`workspace-subtab ${active ? 'is-active' : ''}`}
+                      onMouseEnter={() => {
+                        if (!navigationDisabled && !active) {
+                          onNavItemIntent?.(item.path);
+                          triggerNavPrefetch(item.path, false);
+                        }
+                      }}
+                      onMouseLeave={cancelPendingHoverPrefetch}
+                      onFocus={() => {
+                        if (!navigationDisabled && !active) {
+                          onNavItemIntent?.(item.path);
+                          triggerNavPrefetch(item.path, true);
+                        }
+                      }}
+                      onClick={(event) => handleNavClick(event, item.path, target)}
+                    >
+                      {item.label}
+                    </a>
+                  );
+                })}
+              </nav>
+            ) : null}
+            <RouteErrorBoundary resetKey={currentPath}>
+              <PageTransition
+                key={routeBase || 'main'}
+                suppressScroll={isHotRouteActive}
+                render={(targetLocation) => {
+                  const routePath = stripRouteBase(targetLocation.pathname, routeBase);
+                  if (desktopHotRoutesEnabled && isHotKeepAliveRoute(routePath)) {
+                    return null;
+                  }
+                  return renderRouteElement(targetLocation);
+                }}
+                getRouteOrder={(pathname) => getRouteOrder(stripRouteBase(pathname, routeBase))}
+                getTransitionVariant={(fromPathname, toPathname) =>
+                  getTransitionVariant(
+                    stripRouteBase(fromPathname, routeBase),
+                    stripRouteBase(toPathname, routeBase)
+                  )
                 }
-                return renderRouteElement(targetLocation);
-              }}
-              getRouteOrder={(pathname) => getRouteOrder(stripRouteBase(pathname, routeBase))}
-              getTransitionVariant={(fromPathname, toPathname) =>
-                getTransitionVariant(
-                  stripRouteBase(fromPathname, routeBase),
-                  stripRouteBase(toPathname, routeBase)
-                )
-              }
-              scrollContainerRef={contentRef}
-            />
-            <HotRouteHost
-              enabled={desktopHotRoutesEnabled}
-              resetScope={hotRouteResetScope}
-              routePath={currentPath}
-              renderRoute={renderRouteElement}
-              scrollContainerRef={contentRef}
-            />
+                scrollContainerRef={contentRef}
+              />
+              <HotRouteHost
+                enabled={desktopHotRoutesEnabled}
+                resetScope={hotRouteResetScope}
+                routePath={currentPath}
+                renderRoute={renderRouteElement}
+                scrollContainerRef={contentRef}
+              />
+            </RouteErrorBoundary>
             {contentFooter}
             {!isPluginResourcePage ? (
               <AppFooter

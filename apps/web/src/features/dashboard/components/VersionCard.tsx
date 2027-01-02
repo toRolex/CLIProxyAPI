@@ -653,11 +653,13 @@ export function VersionCard({
 
           <div className={styles.item}>
             <div className={styles.content}>
-              <div className={styles.labelRow}>
-                <span className={styles.icon}>
-                  <IconTimer size={14} />
-                </span>
-                <div className={styles.label}>{t('dashboard.build_time')}</div>
+              <div className={styles.versionHeader}>
+                <div className={styles.labelRow}>
+                  <span className={styles.icon}>
+                    <IconTimer size={14} />
+                  </span>
+                  <div className={styles.label}>{t('dashboard.build_time')}</div>
+                </div>
               </div>
               <div className={styles.value} title={buildTimeDisplay}>
                 {buildTimeDisplay}

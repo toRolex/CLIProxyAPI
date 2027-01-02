@@ -9,8 +9,7 @@ import { useLanguageStore } from '../stores/useLanguageStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { LANGUAGE_LABEL_KEYS, LANGUAGE_ORDER } from '../utils/constants';
 import { FullWebIcon } from './FullWebIcon';
-import logo from '../assets/brand/cpamp-logo-horizontal-color.svg?inline';
-import logoOnDark from '../assets/brand/cpamp-logo-horizontal-on-dark.svg?inline';
+import { ProxyBrandMark } from '../components/common/ProxyBrandMark';
 
 // Keep Upgrade's appearance controls on the same original preference boundary
 // as its login form, without bringing legacy stores into the Bootstrap core.
@@ -27,7 +26,7 @@ export function FullWebUpgradeHeader() {
     <>
       <AppLifecycle />
       <header className="upgrade-header">
-        <img src={resolvedTheme === 'dark' ? logoOnDark : logo} alt="CPAMP" />
+        <ProxyBrandMark size={24} showWordmark />
         <div className="upgrade-appearance">
           <label className="upgrade-language">
             <FullWebIcon name="globe" size={22} />

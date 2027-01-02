@@ -1,11 +1,6 @@
 import { useEffect } from 'react';
-import {
-  CPAMP_VERTICAL_LOGO_ON_DARK_URL,
-  CPAMP_VERTICAL_LOGO_ON_DARK_SRC_SET,
-  CPAMP_VERTICAL_LOGO_SRC_SET,
-  CPAMP_VERTICAL_LOGO_URL,
-} from '@/assets/brand';
 import { AppBackground } from './AppBackground';
+import { ProxyBrandMark } from './ProxyBrandMark';
 import './SplashScreen.scss';
 
 interface SplashScreenProps {
@@ -44,22 +39,11 @@ export function SplashScreen({
       role="status"
       aria-live="polite"
       aria-busy="true"
-      aria-label="CPAMP"
+      aria-label="proxy"
     >
       {variant === 'fullscreen' ? <AppBackground /> : null}
       <div className="splash-content">
-        <img
-          src={CPAMP_VERTICAL_LOGO_URL}
-          srcSet={CPAMP_VERTICAL_LOGO_SRC_SET}
-          alt="CPAMP"
-          className="splash-logo splash-logo-light"
-        />
-        <img
-          src={CPAMP_VERTICAL_LOGO_ON_DARK_URL}
-          srcSet={CPAMP_VERTICAL_LOGO_ON_DARK_SRC_SET}
-          alt="CPAMP"
-          className="splash-logo splash-logo-dark"
-        />
+        <ProxyBrandMark size={52} showWordmark layout="vertical" className="splash-brand" />
         <div className="splash-loader">
           <div className="splash-loader-bar" />
         </div>

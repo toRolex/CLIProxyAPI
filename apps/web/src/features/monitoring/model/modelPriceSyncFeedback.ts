@@ -24,7 +24,7 @@ export function resolveModelPriceSyncNotification({
       };
     }
     const detail = t('model_prices.sync_success_detail', {
-      imported: result.imported,
+      imported: result.imported ?? 0,
       candidates: result.candidates?.length ?? 0,
       unmatched: result.unmatched?.length ?? 0,
       preserved: result.preserved?.length ?? 0,
@@ -38,7 +38,7 @@ export function resolveModelPriceSyncNotification({
   const hasAnyModels =
     syncModels.length > 0 ||
     (result.runtimeModelCount ?? 0) > 0 ||
-    result.imported > 0 ||
+    (result.imported ?? 0) > 0 ||
     (result.candidates?.length ?? 0) > 0 ||
     (result.unmatched?.length ?? 0) > 0;
 
@@ -51,7 +51,7 @@ export function resolveModelPriceSyncNotification({
 
   return {
     message: t('model_prices.sync_success_detail', {
-      imported: result.imported,
+      imported: result.imported ?? 0,
       candidates: result.candidates?.length ?? 0,
       unmatched: result.unmatched?.length ?? 0,
       preserved: result.preserved?.length ?? 0,

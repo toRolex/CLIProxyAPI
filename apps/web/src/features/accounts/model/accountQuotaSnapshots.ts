@@ -64,11 +64,11 @@ const INCOMPLETE_MODEL_SCOPE_KIND = 'feature';
 const INCOMPLETE_MODEL_SCOPE_KEY = 'scope_unknown';
 
 const isIncompleteModelScopeSnapshot = (scope: {
-  model_scope_kind: string;
+  model_scope_kind?: string;
   model_scope_key?: string;
   model_ids?: string[];
 }): boolean =>
-  scope.model_scope_kind.trim().toLowerCase() === INCOMPLETE_MODEL_SCOPE_KIND &&
+  scope.model_scope_kind?.trim().toLowerCase() === INCOMPLETE_MODEL_SCOPE_KIND &&
   scope.model_scope_key?.trim().toLowerCase() === INCOMPLETE_MODEL_SCOPE_KEY &&
   (scope.model_ids?.length ?? 0) === 0;
 
@@ -944,23 +944,24 @@ const normalizedSnapshotModelIDs = (modelIDs: string[] | undefined): string[] =>
   ).sort();
 
 const snapshotScopeParts = (window: {
-  provider_window_id: string;
-  model_scope_kind: string;
+  provider_window_id?: string;
+  model_scope_kind?: string;
   model_scope_key?: string;
   model_ids?: string[];
 }) => {
+  const providerWindowId = window.provider_window_id?.trim() ?? '';
   if (isIncompleteModelScopeSnapshot(window)) {
-    return [window.provider_window_id.trim(), 'models', ''];
+    return [providerWindowId, 'models', ''];
   }
-  const kind = window.model_scope_kind.trim().toLowerCase();
+  const kind = window.model_scope_kind?.trim().toLowerCase() || 'all';
   const key = window.model_scope_key?.trim().toLowerCase() ?? '';
   const models = normalizedSnapshotModelIDs(window.model_ids);
-  return [window.provider_window_id.trim(), kind, key, ...models];
+  return [providerWindowId, kind, key, ...models];
 };
 
 const snapshotScopeKey = (window: {
-  provider_window_id: string;
-  model_scope_kind: string;
+  provider_window_id?: string;
+  model_scope_kind?: string;
   model_scope_key?: string;
   model_ids?: string[];
 }) => snapshotScopeParts(window).join('\u0000');
@@ -1099,23 +1100,25 @@ export const mergeAccountQuotaSnapshotWindows = (
         };
   });
   const canonicalSnapshots = snapshots.map((snapshot) => {
+    const rawProviderWindowId = snapshot.provider_window_id ?? '';
+    const scopeKind = snapshot.model_scope_kind?.trim().toLowerCase() || 'all';
     const inferredScope =
       options.provider === 'codex' &&
-      snapshot.model_scope_kind.trim().toLowerCase() === 'all' &&
-      isCodexKnownScopedProviderWindowId(snapshot.provider_window_id)
-        ? inferCodexQuotaScopeFromProviderWindowId(snapshot.provider_window_id)
+      scopeKind === 'all' &&
+      isCodexKnownScopedProviderWindowId(rawProviderWindowId)
+        ? inferCodexQuotaScopeFromProviderWindowId(rawProviderWindowId)
         : options.provider === 'codex'
           ? snapshotModelScope(snapshot)
           : undefined;
     const providerWindowId = canonicalProviderWindowId(
-      snapshot.provider_window_id,
+      rawProviderWindowId,
       snapshot.window_kind,
       inferredScope
     );
     const normalizedSnapshot =
       options.provider === 'codex' &&
       isCodexMainProviderWindowId(providerWindowId) &&
-      snapshot.model_scope_kind.trim().toLowerCase() === 'all'
+      scopeKind === 'all'
         ? {
             ...snapshot,
             model_scope_kind: 'family' as const,
@@ -1123,8 +1126,9 @@ export const mergeAccountQuotaSnapshotWindows = (
             model_ids: undefined,
           }
         : snapshot;
+    const normalizedScopeKind = normalizedSnapshot.model_scope_kind?.trim().toLowerCase() || 'all';
     const semanticNormalizedSnapshot =
-      options.provider === 'claude' && snapshot.provider_window_id === 'extra-usage'
+      options.provider === 'claude' && rawProviderWindowId === 'extra-usage'
         ? {
             ...normalizedSnapshot,
             window_kind: 'billing',
@@ -1132,7 +1136,7 @@ export const mergeAccountQuotaSnapshotWindows = (
           }
         : options.provider === 'claude' &&
             providerWindowId === 'five-hour' &&
-            normalizedSnapshot.model_scope_kind.trim().toLowerCase() === 'all'
+            normalizedScopeKind === 'all'
           ? {
               ...normalizedSnapshot,
               window_kind:
@@ -1143,7 +1147,7 @@ export const mergeAccountQuotaSnapshotWindows = (
             }
           : options.provider === 'claude' &&
               providerWindowId === 'seven-day' &&
-              normalizedSnapshot.model_scope_kind.trim().toLowerCase() === 'all'
+              normalizedScopeKind === 'all'
             ? {
                 ...normalizedSnapshot,
                 window_kind:
@@ -1153,8 +1157,7 @@ export const mergeAccountQuotaSnapshotWindows = (
                 duration_seconds: normalizedSnapshot.duration_seconds ?? 604_800,
               }
             : normalizedSnapshot;
-    return providerWindowId === snapshot.provider_window_id &&
-      semanticNormalizedSnapshot === snapshot
+    return providerWindowId === rawProviderWindowId && semanticNormalizedSnapshot === snapshot
       ? snapshot
       : { ...semanticNormalizedSnapshot, provider_window_id: providerWindowId };
   });
@@ -1172,7 +1175,7 @@ export const mergeAccountQuotaSnapshotWindows = (
         }
       });
     canonicalSnapshots
-      .filter((snapshot) => snapshot.model_scope_kind.trim().toLowerCase() !== 'all')
+      .filter((snapshot) => (snapshot.model_scope_kind?.trim().toLowerCase() || 'all') !== 'all')
       .forEach((snapshot) => scopedProviderWindowIds.add(snapshot.provider_window_id));
   }
   const compatibleDefinitions = canonicalDefinitions.filter(
@@ -1182,7 +1185,7 @@ export const mergeAccountQuotaSnapshotWindows = (
       !scopedProviderWindowIds.has(definition.providerWindowId)
   );
   const compatibleSnapshots = canonicalSnapshots.filter((snapshot) => {
-    if (snapshot.model_scope_kind.trim().toLowerCase() !== 'all') return true;
+    if ((snapshot.model_scope_kind?.trim().toLowerCase() || 'all') !== 'all') return true;
     if (options.provider !== 'codex') return true;
     const isKnownScopedLegacy = isCodexKnownScopedProviderWindowId(snapshot.provider_window_id);
     return (
@@ -1494,13 +1497,13 @@ const snapshotModelScope = (snapshot: AccountQuotaSnapshotWindow): QuotaModelSco
   if (isIncompleteModelScopeSnapshot(snapshot)) {
     return { kind: 'models', models: [], complete: false };
   }
-  const kind = snapshot.model_scope_kind.trim().toLowerCase() as QuotaModelScope['kind'];
+  const kind = (snapshot.model_scope_kind?.trim().toLowerCase() || 'all') as QuotaModelScope['kind'];
   const key = snapshot.model_scope_key?.trim();
   const models = normalizedSnapshotModelIDs(snapshot.model_ids);
   const isGenericSummaryMetricScope =
     kind === 'feature' &&
     Boolean(key) &&
-    (snapshot.provider_window_id.startsWith('generic:summary:') ||
+    (Boolean(snapshot.provider_window_id?.startsWith('generic:summary:')) ||
       (snapshot.window_kind === 'summary' && snapshot.window_mode === 'non_window'));
   const complete =
     kind === 'all' ||
@@ -1756,12 +1759,12 @@ export const resolveGenericQuotaSnapshotLabel = (
 ): string => {
   const explicitLabel = snapshot.window_label?.trim() ?? '';
   if (explicitLabel) return explicitLabel;
-  const scopeKind = snapshot.model_scope_kind.trim().toLowerCase();
+  const scopeKind = snapshot.model_scope_kind?.trim().toLowerCase() ?? '';
   const scopeKey = snapshot.model_scope_key?.trim() ?? '';
   if (snapshot.window_kind === 'summary' || scopeKind === 'feature') {
     if (scopeKey) return scopeKey;
     const summaryPrefix = 'generic:summary:';
-    if (snapshot.provider_window_id.startsWith(summaryPrefix)) {
+    if (snapshot.provider_window_id?.startsWith(summaryPrefix)) {
       const decoded = decodeGenericQuotaIdentitySegment(
         snapshot.provider_window_id.slice(summaryPrefix.length)
       );
@@ -1769,7 +1772,7 @@ export const resolveGenericQuotaSnapshotLabel = (
     }
   }
   const bucketPrefix = 'generic:bucket:';
-  if (snapshot.provider_window_id.startsWith(bucketPrefix)) {
+  if (snapshot.provider_window_id?.startsWith(bucketPrefix)) {
     const rest = snapshot.provider_window_id.slice(bucketPrefix.length);
     const parts = rest.split(':').filter(Boolean);
     const bucketPart = parts.length >= 2 ? parts.slice(1).join(':') : parts[0];
@@ -1790,7 +1793,7 @@ const resolveAntigravitySnapshotGroupLabel = (
     if (normalizedKey === 'gemini') return 'Gemini';
     if (normalizedKey === 'claude_gpt') return 'Claude';
   }
-  const prefix = snapshot.provider_window_id.split(':')[0]?.trim().toLowerCase() ?? '';
+  const prefix = snapshot.provider_window_id?.split(':')[0]?.trim().toLowerCase() ?? '';
   if (!prefix) return undefined;
   if (prefix.includes('argon')) return 'Argon';
   if (prefix.includes('claude') || prefix.includes('gpt') || prefix.includes('external')) {
@@ -1838,7 +1841,7 @@ const snapshotDefinition = (
   key: string
 ): AccountQuotaWindowDefinition => {
   const isGenericSnapshot =
-    snapshot.provider_window_id.startsWith('generic:') ||
+    Boolean(snapshot.provider_window_id?.startsWith('generic:')) ||
     (Boolean(options.provider) && !isNativeQuotaProvider(options.provider));
   const provider: AccountQuotaWindowSource = isNativeQuotaProvider(options.provider)
     ? options.provider

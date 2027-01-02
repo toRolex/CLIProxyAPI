@@ -1599,11 +1599,11 @@ export function RuntimeStatusPage({
                 </small>
               </div>
             </div>
-            <span className={`status-pill ${pillToneForState(status?.manager.state)}`}>
+            <span className={`status-pill ${pillToneForState(status?.manager?.state)}`}>
               <span className="status-dot" aria-hidden="true" />
               <span data-testid="runtime-status-manager-state">
                 {stateLabel(
-                  status?.manager.state,
+                  status?.manager?.state,
                   t('runtime_status.unknown', { defaultValue: 'Unknown' })
                 )}
               </span>

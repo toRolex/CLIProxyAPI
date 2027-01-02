@@ -65,7 +65,8 @@ export type CacheTokenPresentation = {
   value: string;
 };
 
-export const formatPercent = (value: number) => `${(value * 100).toFixed(1)}%`;
+export const formatPercent = (value: number) =>
+  Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : '—';
 
 export const formatAccountQuotaResetDisplay = (
   resetAtMs: number | null | undefined,

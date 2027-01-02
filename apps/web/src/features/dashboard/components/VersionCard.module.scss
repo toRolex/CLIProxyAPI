@@ -63,10 +63,12 @@
 }
 
 .systemGrid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  // Match the paired 2x2 Health grid on desktop/laptop so long version tags,
+  // inline status badges, and full CPA Base URLs stay aligned without clipping.
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 
-  @media (max-width: 1180px) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  @media (min-width: 1760px) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
@@ -93,17 +95,34 @@
 .item,
 .healthItem {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
-  min-height: 68px;
-  padding: 10px 12px;
+  min-height: 74px;
+  padding: 12px 14px;
   background: var(--bg-primary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--app-radius-md);
   color: inherit;
   text-decoration: none;
   transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+:global([data-theme='dark']) .section {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:global([data-theme='dark']) .item,
+:global([data-theme='dark']) .healthItem {
+  background: #141414;
+  border-color: transparent;
+}
+
+:global([data-theme='dark']) a.item:hover,
+:global([data-theme='dark']) .healthLink:hover {
+  background: #1b1b1b;
+  border-color: transparent;
 }
 
 a.item,
@@ -307,6 +326,7 @@ a.item,
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    min-height: 24px;
     min-width: 0;
   }
 
