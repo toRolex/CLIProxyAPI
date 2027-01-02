@@ -92,7 +92,12 @@ jobs:
             TITLE="Upstream sync conflict: ${UPSTREAM_TAG}"
             BODY=$(printf "Automated rebase of \`%s\` onto upstream \`%s\` hit conflicts.\n\nConflicting files:\n\`\`\`\n%s\n\`\`\`\n\nWorkflow run: %s/%s/actions/runs/%s\n" \
               "$FORK_BRANCH" "$UPSTREAM_TAG" "${CONFLICTS:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
-            EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' || true)
+            {
+              echo "### ${TITLE}"
+              echo ""
+              echo "${BODY}"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' 2>/dev/null || true)
             if [ -n "$EXISTING" ]; then
               gh issue comment --repo "${GITHUB_REPOSITORY}" "$EXISTING" --body "$BODY"
             else
@@ -121,7 +126,7 @@ jobs:
       - name: Run routing & config tests
         if: steps.resolve.outputs.already_released == 'false'
         run: |
-          go test -count=1 ./sdk/cliproxy/auth/... ./sdk/cliproxy/... ./internal/config/... ./internal/api/handlers/management/... ./internal/cmd/...
+          go test -count=1 ./sdk/cliproxy/auth/... ./sdk/cliproxy/... ./internal/config/... ./internal/api ./internal/api/handlers/management/... ./internal/cmd/...
 
       - name: Build static binaries (linux_amd64 + darwin_arm64)
         if: steps.resolve.outputs.already_released == 'false'
