@@ -77,6 +77,9 @@ jobs:
           echo "Current upstream base: ${OLD_BASE:-<unknown>}, target: ${UPSTREAM_TAG}"
 
           PRE_REBASE_HEAD=$(git rev-parse HEAD)
+          if [ "$(git log -1 --pretty=%s)" = "ci(sync): preserve origin workflows for GITHUB_TOKEN push" ]; then
+            git reset --hard HEAD~1
+          fi
           set +e
           if [ -n "$OLD_BASE" ]; then
             git rebase --onto "${UPSTREAM_TAG}" "${OLD_BASE}" HEAD
@@ -107,12 +110,13 @@ jobs:
             exit 1
           fi
 
-          # Keep .github/workflows unchanged relative to origin so GITHUB_TOKEN push never fails.
+          # Keep .github/workflows unchanged relative to origin in a dedicated trailing commit
+          # so GITHUB_TOKEN push never fails and future rebases can drop it cleanly.
           if ! git diff --quiet "${PRE_REBASE_HEAD}" HEAD -- .github/workflows; then
             git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
             git checkout "${PRE_REBASE_HEAD}" -- .github/workflows 2>/dev/null || true
             if ! git diff --cached --quiet; then
-              git commit --amend --no-edit
+              git commit -m "ci(sync): preserve origin workflows for GITHUB_TOKEN push"
             fi
           fi
 

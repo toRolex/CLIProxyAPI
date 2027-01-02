@@ -82,10 +82,13 @@ jobs:
           fi
 
           git fetch --no-tags cpamp-upstream main:refs/cpamp-upstream/main
+          PRE_REBASE_HEAD=$(git rev-parse HEAD)
+          if [ "$(git log -1 --pretty=%s)" = "ci(sync): preserve origin workflows for GITHUB_TOKEN push" ]; then
+            git reset --hard HEAD~1
+          fi
           OLD_BASE=$(git merge-base HEAD refs/cpamp-upstream/main)
           echo "Current CPAMP upstream base: ${OLD_BASE}, rebasing onto ${TARGET_SHA}"
 
-          PRE_REBASE_HEAD=$(git rev-parse HEAD)
           set +e
           git rebase --onto "${TARGET_SHA}" "${OLD_BASE}" HEAD
           STATUS=$?
@@ -97,23 +100,29 @@ jobs:
             TITLE="CPAMP panel upstream sync conflict: ${UPSTREAM_TAG}"
             BODY=$(printf "Automated rebase of \`%s\` onto \`%s@%s\` hit conflicts.\n\nConflicting files:\n\`\`\`\n%s\n\`\`\`\n\nWorkflow run: %s/%s/actions/runs/%s\n" \
               "$PANEL_BRANCH" "$UPSTREAM_REPO" "$UPSTREAM_TAG" "${CONFLICTS:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+            {
+              echo "### ${TITLE}"
+              echo ""
+              echo "${BODY}"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number' 2>/dev/null || true)
             if [ -n "$EXISTING" ]; then
-              gh issue comment --repo "${GITHUB_REPOSITORY}" "$EXISTING" --body "$BODY" 2>/dev/null || true
+              gh issue comment --repo "${GITHUB_REPOSITORY}" "$EXISTING" --body "$BODY"
             else
-              gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY" 2>/dev/null || true
+              gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY"
             fi
             echo "Rebase conflict detected on: ${CONFLICTS:-unknown}" >&2
             exit 1
           fi
 
-          # Preserve .github/workflows exactly as on origin/cpamp-web so GITHUB_TOKEN
-          # never hits the GitHub App `workflows` permission rejection when upstream edits CI files.
+          # Preserve .github/workflows exactly as on origin/cpamp-web in a dedicated
+          # trailing commit so GITHUB_TOKEN never hits the `workflows` permission error
+          # and future rebases can cleanly drop this commit before rebasing.
           if ! git diff --quiet "${PRE_REBASE_HEAD}" HEAD -- .github/workflows; then
             git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
             git checkout "${PRE_REBASE_HEAD}" -- .github/workflows 2>/dev/null || true
             if ! git diff --cached --quiet; then
-              git commit --amend --no-edit
+              git commit -m "ci(sync): preserve origin workflows for GITHUB_TOKEN push"
             fi
           fi
 
@@ -138,20 +147,24 @@ jobs:
         run: |
           npm ci
           npm --workspace apps/web run type-check
-          npx --workspace apps/web vitest run src/features/quotaForecast/
-          npm --workspace apps/web run build
+          npx --workspace apps/web vitest run src/features/quotaForecast/ src/features/dashboard/components/VersionCard.test.tsx src/components/layout/navRegistry.test.ts
+          VERSION="${PANEL_TAG}" npm --workspace apps/web run build
           mkdir -p dist-panel
-          cp apps/web/dist/index.html dist-panel/management.html
+          if [ -f apps/web/dist/panel/management.html ]; then
+            cp apps/web/dist/panel/management.html dist-panel/management.html
+          else
+            cp apps/web/dist/index.html dist-panel/management.html
+          fi
           (
             cd apps/manager-server
-            go test ./internal/http/controller/monitoring ./internal/store
+            go test ./internal/http/controller/monitoring ./internal/store ./internal/service/proxy
             info=github.com/seakee/cpa-manager-plus/apps/manager-server/internal/buildinfo
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
               -ldflags="-s -w -X $info.Version=$PANEL_TAG -X $info.SourceCommit=$(git rev-parse HEAD)" \
               -o ../../dist-panel/cpamp-linux-amd64 ./cmd/cpa-manager-plus
           )
           (cd dist-panel && sha256sum management.html cpamp-linux-amd64 > checksums.txt)
-          ls -lh dist-panel/management.html
+          ls -lh dist-panel/management.html dist-panel/cpamp-linux-amd64
           cat dist-panel/checksums.txt
 
       - name: Push cpamp-web branch, tag, and publish panel Release (non-latest)
