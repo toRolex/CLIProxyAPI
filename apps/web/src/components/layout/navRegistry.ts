@@ -8,6 +8,7 @@ export const PINNED_SECTION_ID = 'pinned' as const;
 
 export const CANONICAL_NAV_IDS = {
   dashboard: 'dashboard',
+  quotaForecast: 'observe.quota_forecast',
   accounts: 'resources.accounts',
   aiProviders: 'resources.ai_providers',
   oauth: 'resources.oauth',
@@ -43,6 +44,7 @@ export interface NavSection {
 
 export interface NavSidebarIconSet {
   dashboard: ReactNode;
+  quotaForecast?: ReactNode;
   resources: ReactNode;
   clients: ReactNode;
   observe: ReactNode;
@@ -250,6 +252,17 @@ export function buildCanonicalNavModel({
       label: t('nav.group_observe'),
       icon: icons.observe,
       items: [
+        {
+          id: CANONICAL_NAV_IDS.quotaForecast,
+          path: '/quota-forecast',
+          label: t('nav.quota_forecast', { defaultValue: 'Quota Forecast' }),
+          shortLabel: navShortLabel(
+            'nav.quota_forecast',
+            t('nav.quota_forecast_short', { defaultValue: 'Quota' })
+          ),
+          icon: icons.quotaForecast ?? icons.monitoring,
+          pinnable: true,
+        },
         ...(monitoringNavItem ? [monitoringNavItem] : []),
         ...(usageAnalyticsNavItem ? [usageAnalyticsNavItem] : []),
         ...(featureAvailability.modelPricesAvailable

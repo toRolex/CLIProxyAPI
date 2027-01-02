@@ -12,13 +12,15 @@ interface EChartsViewProps {
   onClick?: (event: ECElementEvent) => void;
 }
 
+const DEFAULT_SET_OPTION_OPTS: SetOptionOpts = { notMerge: true };
+
 export function EChartsView({
   option,
   ariaLabel,
   className,
   style,
   role = 'img',
-  setOptionOpts = { notMerge: true },
+  setOptionOpts = DEFAULT_SET_OPTION_OPTS,
   onClick,
 }: EChartsViewProps) {
   const elementRef = useRef<HTMLDivElement | null>(null);
@@ -51,13 +53,23 @@ export function EChartsView({
     const chart = chartRef.current;
     if (!element || !chart) return;
 
-    const resize = () => chart.resize();
+    let rafId: number | null = null;
+    const resize = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        chart.resize();
+      });
+    };
     const observer =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     observer?.observe(element);
     window.addEventListener('resize', resize);
 
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
       observer?.disconnect();
       window.removeEventListener('resize', resize);
     };

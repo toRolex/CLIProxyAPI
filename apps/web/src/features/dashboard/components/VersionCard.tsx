@@ -24,6 +24,10 @@ import { readApiLatestVersion, readManagerStableVersion } from '@/features/syste
 import { usePanelFeatureAvailability } from '@/hooks/usePanelFeatureAvailability';
 import { useManagerUpdates } from '@/features/system/ManagerUpdates';
 import { buildDashboardVersionReleaseURL } from '@/features/dashboard/versionReleaseLinks';
+import {
+  HubSystemOverviewCard,
+  useHubUpdateStatus,
+} from '@/features/quotaForecast/HubUpdateControl';
 import styles from './VersionCard.module.scss';
 
 interface VersionCardProps {
@@ -164,6 +168,7 @@ export function VersionCard({
   const showNotification = useNotificationStore((state) => state.showNotification);
   const updates = useManagerUpdates();
   const managerVersion = updates.status?.current_version || appVersion;
+  const hubUpdate = useHubUpdateStatus(connectionStatus, refreshSignal);
   const featureAvailability = usePanelFeatureAvailability();
   const externalManagerUpdateFallback =
     featureAvailability.panelHostConfirmed &&
@@ -533,15 +538,30 @@ export function VersionCard({
   return (
     <div className={styles.container}>
       <section className={styles.section}>
-        <div className={styles.sectionHeader}>
-          <h2 className={styles.heading}>{t('dashboard.system_overview')}</h2>
-          {featureAvailability.managerServiceAvailable && (
-            <Link to="/system/updates" className={styles.headerLink}>
-              {t('manager_updates.title')} <span aria-hidden="true">→</span>
-            </Link>
-          )}
-        </div>
-        <div className={`${styles.grid} ${styles.systemGrid}`}>
+        {typeof hubUpdate.status === 'object' ? (
+          <HubSystemOverviewCard
+            heading={t('dashboard.system_overview')}
+            cpaBase={cpaBase}
+            apiVersion={apiVersion || t('dashboard.version_unknown')}
+            managerVersion={managerVersion || t('dashboard.version_unknown')}
+            managerTargetVersion={
+              updates.status?.target?.release.version || externalStableVersion || undefined
+            }
+            buildTimeDisplay={buildTimeDisplay}
+            connectionStatus={connectionStatus}
+            hub={hubUpdate}
+          />
+        ) : (
+          <>
+            <div className={styles.sectionHeader}>
+              <h2 className={styles.heading}>{t('dashboard.system_overview')}</h2>
+              {featureAvailability.managerServiceAvailable && (
+                <Link to="/system/updates" className={styles.headerLink}>
+                  {t('manager_updates.title')} <span aria-hidden="true">→</span>
+                </Link>
+              )}
+            </div>
+            <div className={`${styles.grid} ${styles.systemGrid}`}>
           <div className={styles.item}>
             <div className={styles.content}>
               <div className={styles.versionHeader}>
@@ -667,6 +687,8 @@ export function VersionCard({
             </div>
           </Link>
         </div>
+          </>
+        )}
       </section>
 
       <section className={styles.section}>

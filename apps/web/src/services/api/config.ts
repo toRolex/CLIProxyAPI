@@ -181,6 +181,16 @@ export const configApi = {
     putScalarV8First('/config/routing/retry/request-retry', '/request-retry', retryCount),
 
   /**
+   * 更新最大重试凭据数
+   */
+  updateMaxRetryCredentials: (maxRetryCredentials: number) =>
+    putScalarV8First(
+      '/config/routing/retry/max-retry-credentials',
+      '/max-retry-credentials',
+      maxRetryCredentials
+    ),
+
+  /**
    * 请求日志开关
    */
   updateRequestLog: (enabled: boolean) =>
