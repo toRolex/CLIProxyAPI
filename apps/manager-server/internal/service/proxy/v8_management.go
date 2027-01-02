@@ -19,8 +19,9 @@ const (
 	cpaV8ConfigObservabilityLogsErrorLogsMaxFile = "/v8/management/config/observability/logs/error-logs-max-files"
 	cpaV8ConfigObservabilityUsageEnabledPath     = "/v8/management/config/observability/usage/usage-statistics-enabled"
 	cpaV8ConfigRequestsProxyURLPath              = "/v8/management/config/requests/proxy-url"
-	cpaV8ConfigRoutingRetryPath                  = "/v8/management/config/routing/retry/request-retry"
-	cpaV8ConfigRoutingForceModelPrefixPath       = "/v8/management/config/routing/force-model-prefix"
+	cpaV8ConfigRoutingRetryPath               = "/v8/management/config/routing/retry/request-retry"
+	cpaV8ConfigRoutingMaxRetryCredentialsPath = "/v8/management/config/routing/retry/max-retry-credentials"
+	cpaV8ConfigRoutingForceModelPrefixPath    = "/v8/management/config/routing/force-model-prefix"
 	cpaV8ConfigRoutingStrategyPath               = "/v8/management/config/routing/strategy"
 	cpaV8ConfigOAuthAIStudioWSAuthPath           = "/v8/management/config/oauth/providers/aistudio/ws-auth"
 	cpaV8ConfigOAuthExcludedModelsPath           = "/v8/management/config/oauth/excluded-models"
@@ -46,6 +47,8 @@ const (
 
 	cpaV8PluginsStorePath        = "/v8/management/plugins/store"
 	cpaV8ServerLatestVersionPath = "/v8/management/server/latest-version"
+	cpaV8HubUpdateStatusPath     = "/v8/management/hub-update/status"
+	cpaV8HubUpdateApplyPath      = "/v8/management/hub-update/apply"
 	cpaV8RequestsAPICallPath     = "/v8/management/requests/api-call"
 )
 
@@ -147,6 +150,7 @@ func lookupCPAV8ManagementAllowedMethods(requestPath string) ([]string, bool) {
 		cpaV8ConfigObservabilityLogsErrorLogsMaxFile,
 		cpaV8ConfigObservabilityUsageEnabledPath,
 		cpaV8ConfigRoutingRetryPath,
+		cpaV8ConfigRoutingMaxRetryCredentialsPath,
 		cpaV8ConfigRoutingForceModelPrefixPath,
 		cpaV8ConfigRoutingStrategyPath,
 		cpaV8ConfigOAuthAIStudioWSAuthPath:
@@ -166,11 +170,13 @@ func lookupCPAV8ManagementAllowedMethods(requestPath string) ([]string, bool) {
 		cpaV8ObservabilityUsageAPIKeysPath,
 		cpaV8PluginsPrefix,
 		cpaV8PluginsStorePath,
-		cpaV8ServerLatestVersionPath:
+		cpaV8ServerLatestVersionPath,
+		cpaV8HubUpdateStatusPath:
 		return []string{http.MethodGet}, true
 	case cpaV8CredentialsRefreshPath,
 		cpaV8RoutingCooldownResetPath,
 		cpaV8OAuthImportPath,
+		cpaV8HubUpdateApplyPath,
 		cpaV8RequestsAPICallPath:
 		return []string{http.MethodPost}, true
 	case cpaV8ObservabilityLogsPath:

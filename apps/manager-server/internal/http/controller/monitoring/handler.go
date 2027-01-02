@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/http/requestbody"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/http/response"
 	monitoringsvc "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/service/monitoring"
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
 )
 
 const (
@@ -33,6 +36,45 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := strings.TrimRight(r.URL.Path, "/")
+	if path == "/v0/management/monitoring/weekly-history" {
+		if r.Method != http.MethodGet {
+			response.MethodNotAllowed(w)
+			return
+		}
+		now := time.Now()
+		from := now.UTC().Truncate(24 * time.Hour).Add(-8 * 24 * time.Hour)
+		history, err := h.App.Store.WeeklyHistory(r.Context(), from.UnixMilli(), now.UnixMilli())
+		if err != nil {
+			response.Error(w, http.StatusInternalServerError, err)
+			return
+		}
+		// Only the collector has to read the upstream management credential.
+		var raw []byte
+		if dbPath := strings.TrimSpace(h.App.Config.DBPath); dbPath != "" {
+			raw, err = os.ReadFile(filepath.Join(filepath.Dir(dbPath), "kid-weekly.json"))
+		} else {
+			err = os.ErrNotExist
+		}
+		if err != nil {
+			raw, err = os.ReadFile("kid-weekly.json")
+		}
+		if err == nil {
+			var samples []store.WeeklyReading
+			if json.Unmarshal(raw, &samples) == nil {
+				relay := store.WeeklySeries{AuthIndex: "relay:kid"}
+				for _, p := range samples {
+					if p.TimestampMS >= from.UnixMilli() && p.TimestampMS <= now.UnixMilli() && p.ResetMS > p.TimestampMS && p.Remaining >= 0 && p.Remaining <= 100 {
+						relay.Points = append(relay.Points, p)
+					}
+				}
+				if len(relay.Points) > 0 {
+					history = append(history, relay)
+				}
+			}
+		}
+		response.JSON(w, http.StatusOK, history)
+		return
+	}
 	if path == "/v0/management/monitoring/header-snapshots" {
 		h.handleHeaderSnapshots(w, r)
 		return
